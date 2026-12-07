@@ -1292,6 +1292,7 @@ def do_scan():
             S["scanned_at"] = NOW()
             S["disk"] = disk_info()
             S["scan_secs"] = round(NOW() - t0, 1)
+        save_scan()
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
@@ -1300,6 +1301,51 @@ def do_scan():
     finally:
         with lock:
             S.update(scanning=False, phase="", pct=1.0)
+
+
+CACHE = os.path.join(DATA_DIR, "last-scan.json.gz")
+CACHE_MAX_AGE = 24 * 3600
+
+
+def save_scan():
+    """Keep the last scan so reopening the app shows it instead of scanning again."""
+    try:
+        import gzip
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with lock:
+            data = {"version": os.environ.get("CLEARWAVE_VERSION", ""), "fda": S["fda"], "scanned_at": S["scanned_at"],
+                    "scan_secs": S["scan_secs"], "items": S["items"], "sizes": SIZES, "roots": ROOTS}
+            blob = json.dumps(data).encode()
+        tmp = CACHE + ".tmp"
+        with gzip.open(tmp, "wb", compresslevel=3) as f:
+            f.write(blob)
+        os.replace(tmp, CACHE)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("could not save scan: %r\n" % e)
+
+
+def load_scan():
+    """Load the saved scan if it is recent and was made by this version with the same disk access."""
+    global ROOTS
+    try:
+        import gzip
+        with gzip.open(CACHE, "rb") as f:
+            data = json.loads(f.read().decode())
+        if (data["version"] != os.environ.get("CLEARWAVE_VERSION", "") or data["fda"] != S["fda"]
+                or NOW() - data["scanned_at"] > CACHE_MAX_AGE):
+            return False
+        SIZES.clear()
+        SIZES.update(data["sizes"])
+        ROOTS = data["roots"]
+        build_children()
+        with lock:
+            S["items"] = data["items"]
+            S["scanned_at"] = data["scanned_at"]
+            S["scan_secs"] = data["scan_secs"]
+            S["rev"] += 1
+        return True
+    except Exception:  # noqa: BLE001  (no saved scan, or one from an older format)
+        return False
 
 
 def start_scan():
@@ -1520,6 +1566,7 @@ def do_clean(ids):
         S["clean"]["done"] = True
         S["cleaning"] = False
         S["rev"] += 1
+    save_scan()
 
 
 def history():
@@ -1669,7 +1716,8 @@ def main():
     threading.Thread(target=parent_watch, daemon=True).start()
     print("CLEARWAVE %d" % server.server_address[1], flush=True)
     # Without Full Disk Access macOS would ask about folders one by one, so wait for the one-time setup.
-    if S["fda"] or prefs().get("skip_setup"):
+    # A recent scan is shown as it was; "Scan again" refreshes it.
+    if not load_scan() and (S["fda"] or prefs().get("skip_setup")):
         start_scan()
     server.serve_forever()
 

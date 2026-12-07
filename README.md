@@ -43,7 +43,7 @@ You do this once. Updates keep the permission, because every release is signed w
 
 ## Using it
 
-A scan starts when the app opens and takes about two minutes. Then you get three ways to look at the result.
+The first scan starts when the app opens and takes about two minutes. Reopening the app within a day shows the last scan; press **Scan again** to refresh it. Then you get three ways to look at the result.
 
 **Recommended** is the home screen. Findings are ranked in three tiers:
 

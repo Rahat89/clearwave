@@ -43,6 +43,8 @@ Detectors that read sizes work without a full scan (`sz()` falls back to `du`), 
 2. Detectors (`d_*` functions) turn those sizes into items. Each item has a `group` (the "By tool"
    screen it appears on), an `action`, and optionally a `tier` and `bundle` for the Recommended screen.
 3. The UI polls `/api/state` and renders from the item list.
+4. The result is saved to `last-scan.json.gz` in the app's data folder. Reopening the app within 24
+   hours shows that scan instead of running a new one (same version and disk access only).
 
 ## Rules for findings
 
