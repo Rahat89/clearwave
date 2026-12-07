@@ -217,7 +217,7 @@ function renderNav() {
       <div class="bar"><span style="width:${(d.used / d.total * 100).toFixed(1)}%;background:#46566B"></span></div>
       <span>${st.scanned_at ? "Scanned " + ago(st.scanned_at) + (st.scan_secs ? " in " + Math.round(st.scan_secs) + "s" : "") : ""}</span></div>
     <button class="ghost" data-nav="rescan" ${st.scanning || st.cleaning ? "disabled" : ""}>Scan again</button>`;
-  $("#banner").innerHTML = st.fda ? "" : `<div class="banner"><span>Clearwave can't see some folders (Downloads, Mail, other apps' data), so totals may be low.
+  $("#banner").innerHTML = st.fda || view === "setup" ? "" : `<div class="banner"><span>Clearwave can't see some folders (Downloads, Mail, other apps' data), so totals may be low.
     Turn on Full Disk Access for Clearwave, then reopen it.</span><button data-nav="privacy">Open settings</button></div>`;
 }
 
@@ -245,6 +245,18 @@ function tickScan() {
   $("#chips").innerHTML = groups.map((g) => { const c = st.chips[g.key] || { status: "pending" };
     return `<div class="chip ${c.status === "done" ? "done" : c.status === "running" ? "run" : ""}"><span>${g.title}</span>
       <b class="num ${c.status === "running" ? "pulse" : ""}">${c.status === "done" ? fmt(c.size) : c.status === "running" ? "checking" : "…"}</b></div>`; }).join("");
+}
+
+function renderSetup() {
+  $("#view").innerHTML = `<div class="center rise" style="max-width:620px;margin:0 auto;align-items:flex-start;gap:14px">
+    <img src="/logo.svg" width="64" height="64" alt="">
+    <h1>One-time setup</h1>
+    <div class="muted" style="font-size:14.5px">Clearwave needs Full Disk Access to measure every folder. You allow it once here, and macOS won't ask again when you scan.</div>
+    <div class="card" style="width:100%"><div class="row"><span class="mark">1</span><span class="grow">Open Privacy settings</span><button class="primary" data-nav="privacy" style="height:36px">Open settings</button></div>
+      <div class="row" style="border-top:1px solid var(--line)"><span class="mark">2</span><span class="grow">Turn on <b style="font-weight:500">Clearwave</b> in the Full Disk Access list<span class="desc">If it isn't listed, press + and pick Clearwave from your Applications folder.</span></span></div>
+      <div class="row" style="border-top:1px solid var(--line)"><span class="mark">3</span><span class="grow">Come back and reopen Clearwave<span class="desc">macOS applies the permission when the app restarts.</span></span><button class="ghost" data-nav="relaunch">Reopen now</button></div></div>
+    <div class="muted" style="font-size:12.5px">Clearwave only reads sizes and file names on this Mac. Nothing leaves your computer, and nothing is removed until you choose it.</div>
+    <button class="link" data-nav="skip-setup" style="font-size:13px">Scan without it (macOS will ask about folders one at a time, and some will be missed)</button></div>`;
 }
 
 function renderRec() {
@@ -389,7 +401,8 @@ async function renderHistory() {
 function render(keepScroll) {
   const sc = $("#scroll"), top = sc ? sc.scrollTop : 0;
   renderNav();
-  if (view === "scan") renderScan();
+  if (view === "setup") renderSetup();
+  else if (view === "scan") renderScan();
   else if (view === "rec") renderRec();
   else if (view === "explore") renderExplore();
   else if (view === "cleaning") renderCleaning();
@@ -420,6 +433,8 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.pick != null) { const i = +t.dataset.pick; if (ex.pick === i && t.dataset.dbl) return loadExplore(t.dataset.dbl); ex.pick = i; return renderExplore(); }
   if (nav === "rescan") { await api("/api/scan", {}); view = "scan"; return poll(true); }
   if (nav === "privacy") return api("/api/open-privacy", {});
+  if (nav === "relaunch") return api("/api/relaunch", {});
+  if (nav === "skip-setup") { await api("/api/scan", { skip_setup: true }); view = "scan"; return poll(true); }
   if (nav === "pick-safe") { sel.clear(); items.forEach((i) => i.tier === 0 && i.action && sel.add(i.id)); return render(true); }
   if (nav === "pick-none") { sel.clear(); return render(true); }
   if (nav === "pick-all") { recItems().forEach((i) => sel.add(i.id)); return render(true); }
@@ -432,7 +447,7 @@ document.addEventListener("click", async (e) => {
     const r = await api("/api/clean", { ids: cleanIds }); if (r.error) return;
     view = "cleaning"; return poll(true);
   }
-  if (nav) { if (st.scanning && nav !== "scan") return; view = nav; if (nav === "explore") ex = { path: "/", data: null, pick: null }; filter = ""; return render(); }
+  if (nav) { if ((st.scanning && nav !== "scan") || view === "setup") return; view = nav; if (nav === "explore") ex = { path: "/", data: null, pick: null }; filter = ""; return render(); }
   if (act === "reveal") return api("/api/reveal", { id: t.dataset.id, path: t.dataset.path });
   if (act === "reveal-path") return api("/api/reveal", { path: t.dataset.path });
   if (act === "tier-all" || act === "tier-none") { recItems().filter((i) => i.tier === +t.dataset.tier).forEach((i) => act === "tier-all" ? sel.add(i.id) : sel.delete(i.id)); return render(true); }
@@ -470,6 +485,9 @@ async function poll(force) {
       changed = true;
     }
     if (!groups.length && s.scanning) { groups = Object.keys(s.chips).map((k) => ({ key: k, title: k[0].toUpperCase() + k.slice(1), desc: "" })); }
+    const needSetup = !s.fda && !s.skip_setup && !s.scanning && !s.scanned_at;
+    if (needSetup && view !== "setup") { view = "setup"; changed = true; }
+    if (view === "setup" && !needSetup && !s.scanning) { await api("/api/scan", {}); view = "scan"; changed = true; }
     if (s.scanning && view !== "scan") { view = "scan"; changed = true; }
     if (!s.scanning && view === "scan") { view = decodeURIComponent(location.hash.slice(1)) || "rec"; changed = true; }
     if (view === "cleaning" && s.clean.done) { view = "done"; changed = true; }
@@ -477,7 +495,7 @@ async function poll(force) {
     else if (view === "scan") tickScan();
     else if (view === "cleaning") renderCleaning();
     else if (wasBusy !== (s.scanning || s.cleaning)) renderNav();
-    timer = setTimeout(poll, s.scanning || s.cleaning ? 300 : 3000);
+    timer = setTimeout(poll, s.scanning || s.cleaning ? 300 : view === "setup" ? 1200 : 3000);
   } catch (err) { timer = setTimeout(poll, 2000); }
 }
 poll(true);

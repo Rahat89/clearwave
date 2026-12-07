@@ -206,6 +206,20 @@ BUNDLES = {
 }
 
 
+def prefs():
+    try:
+        return json.load(open(os.path.join(DATA_DIR, "prefs.json")))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_pref(key, value):
+    p = prefs()
+    p[key] = value
+    os.makedirs(DATA_DIR, exist_ok=True)
+    json.dump(p, open(os.path.join(DATA_DIR, "prefs.json"), "w"))
+
+
 def set_scan(**kw):
     with lock:
         S.update(kw)
@@ -1426,9 +1440,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "forbidden"})
         if u.path == "/api/state":
             have = int((q.get("rev") or ["-1"])[0])
+            if not S["fda"] and not S["scanning"]:
+                S["fda"] = has_full_disk_access()
             with lock:
                 out = {k: S[k] for k in ("scanning", "cleaning", "phase", "path", "pct", "bytes", "chips", "rev",
                                          "scanned_at", "disk", "error", "clean", "fda", "scan_secs")}
+                out["skip_setup"] = bool(prefs().get("skip_setup"))
                 if have != S["rev"]:
                     out["items"] = list(S["items"].values())
             if "items" in out:
@@ -1450,7 +1467,17 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             body = {}
         if self.path == "/api/scan":
+            if body.get("skip_setup"):
+                save_pref("skip_setup", True)
             return self._send(200, {"started": start_scan()})
+        if self.path == "/api/relaunch":
+            app = os.path.dirname(os.path.dirname(HERE))
+            if not app.endswith(".app"):
+                return self._send(400, {"error": "not running from the app"})
+            subprocess.Popen(["/bin/sh", "-c", 'sleep 1; open -n "$0"', app], start_new_session=True)
+            self._send(200, {"ok": True})
+            os.kill(os.getppid(), 15)
+            return None
         if self.path == "/api/clean":
             ids = [i for i in body.get("ids") or [] if isinstance(i, str)]
             with lock:
@@ -1492,7 +1519,9 @@ def main():
     if os.environ.get("CLEARWAVE_CHILD"):
         threading.Thread(target=parent_watch, daemon=True).start()
     print("CLEARWAVE %d" % server.server_address[1], flush=True)
-    start_scan()
+    # Without Full Disk Access macOS would ask about folders one by one, so wait for the one-time setup.
+    if S["fda"] or prefs().get("skip_setup"):
+        start_scan()
     server.serve_forever()
 
 
