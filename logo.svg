@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4338ca"/>
+      <stop offset="0.55" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#0d9488"/>
+    </linearGradient>
+    <linearGradient id="free" gradientUnits="userSpaceOnUse" x1="250" y1="700" x2="480" y2="300">
+      <stop offset="0" stop-color="#d9f99d"/>
+      <stop offset="1" stop-color="#5eead4"/>
+    </linearGradient>
+    <radialGradient id="shine" cx="0.3" cy="0.2" r="0.9">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#shine)"/>
+  <!-- storage ring: r=270, circumference ≈ 1696 -->
+  <g fill="none" stroke-width="100">
+    <path d="M500.0 298.0 A250 250 0 0 1 718.7 669.2" stroke="#ffffff" stroke-opacity="0.95"/>
+    <path d="M708.0 686.7 A250 250 0 0 1 455.7 794.0" stroke="#ffffff" stroke-opacity="0.62"/>
+    <path d="M436.1 789.7 A250 250 0 0 1 287.3 679.4" stroke="#ffffff" stroke-opacity="0.38"/>
+    <path d="M277.2 661.5 A250 250 0 0 1 480.0 298.8" stroke="#a7f3d0" stroke-opacity="0.35" stroke-width="128"/>
+    <path d="M277.4 661.9 A250 250 0 0 1 480.0 298.8" stroke="url(#free)"/>
+  </g>
+  <!-- sparkle -->
+  <path d="M800 150 C811 212 833 234 895 245 C833 256 811 278 800 340 C789 278 767 256 705 245 C767 234 789 212 800 150 Z" fill="#ffffff"/>
+  <path d="M884 336 C888 358 896 366 918 370 C896 374 888 382 884 404 C880 382 872 374 850 370 C872 366 880 358 884 336 Z" fill="#ffffff" opacity="0.8"/>
+</svg>

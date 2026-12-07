@@ -1,0 +1,14 @@
+#!/bin/bash
+# Starts the Clearwave server (if needed) and opens it in an app-style window.
+DIR="$HOME/Sites/clearwave"
+PORT=47821
+URL="http://127.0.0.1:$PORT/"
+if ! curl -sf "${URL}api/ping" >/dev/null 2>&1; then
+  nohup /usr/bin/python3 "$DIR/server.py" >"$HOME/Library/Logs/Clearwave.log" 2>&1 &
+  for _ in $(seq 1 150); do curl -sf "${URL}api/ping" >/dev/null 2>&1 && break; sleep 0.1; done
+fi
+if [ -d "/Applications/Google Chrome.app" ]; then
+  open -na "Google Chrome" --args --app="$URL" --window-size=1240,900
+else
+  open "$URL"
+fi

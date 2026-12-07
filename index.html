@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Clearwave</title>
+<link rel="icon" href="/logo.svg">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1d1b; --muted: #6d6d68; --line: #e4e3df;
+    --accent: #2f6fde; --safe: #1f8a5b; --rebuild: #b7791f; --review: #c2410c; --info: #6d6d68;
+    --free: #dfeee5; --bar-bg: #ecebe7;
+    --c1: #2f6fde; --c2: #1f8a5b; --c3: #b7791f; --c4: #8b5cf6; --c5: #c2410c; --c6: #0e7490; --c7: #be185d; --c8: #65a30d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --panel: #1f1f1d; --ink: #ecebe7; --muted: #9b9a94; --line: #2f2f2c;
+      --accent: #6b9cf0; --safe: #4cc38a; --rebuild: #e0a43c; --review: #f0834d; --info: #9b9a94;
+      --free: #1f3a2c; --bar-bg: #2a2a27;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+         background: var(--bg); color: var(--ink); -webkit-font-smoothing: antialiased; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 18px 28px 12px;
+           border-bottom: 1px solid var(--line); }
+  .top { display: flex; align-items: center; gap: 16px; }
+  .top img { margin-right: -8px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  .spacer { flex: 1; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+           padding: 6px 12px; border-radius: 7px; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:disabled { opacity: .45; cursor: default; }
+  button.link { border: none; background: none; color: var(--accent); padding: 2px 4px; }
+  select { font: inherit; background: var(--panel); color: var(--ink); border: 1px solid var(--line);
+           border-radius: 7px; padding: 5px 8px; }
+  .disk { margin-top: 14px; }
+  .disk-label { display: flex; justify-content: space-between; margin-bottom: 6px; }
+  .disk-label strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+  .bar { display: flex; height: 22px; border-radius: 6px; overflow: hidden; background: var(--bar-bg); }
+  .bar > div { height: 100%; min-width: 2px; border-right: 1px solid var(--bg); position: relative; }
+  .bar > div:hover { filter: brightness(1.12); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 2px;
+                         background: var(--c); margin-right: 5px; vertical-align: -1px; }
+  .progress { height: 3px; background: var(--bar-bg); border-radius: 2px; margin-top: 10px; overflow: hidden; }
+  .progress > div { height: 100%; background: var(--accent); transition: width .3s; }
+  main { padding: 18px 28px 110px; max-width: 1180px; }
+  .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .card .v { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; overflow: hidden; }
+  .sec-head { display: flex; align-items: center; gap: 12px; padding: 12px 14px; cursor: pointer; user-select: none; }
+  .sec-head h2 { font-size: 15px; margin: 0; font-weight: 620; }
+  .sec-head .chev { transition: transform .15s; color: var(--muted); width: 12px; }
+  section.open .chev { transform: rotate(90deg); }
+  .sec-size { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 74px; text-align: right; }
+  .sec-sel { font-size: 12px; color: var(--accent); min-width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
+  .sec-body { display: none; border-top: 1px solid var(--line); }
+  section.open .sec-body { display: block; }
+  .tools { display: flex; gap: 6px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+  td.cb { width: 34px; padding-left: 14px; }
+  td.size { width: 150px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.when { width: 110px; white-space: nowrap; color: var(--muted); font-size: 12px; }
+  td.act { width: 80px; text-align: right; }
+  .name { font-weight: 550; word-break: break-all; }
+  .path { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); word-break: break-all; }
+  .note { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .sbar { height: 4px; background: var(--bar-bg); border-radius: 2px; margin-top: 4px; }
+  .sbar > div { height: 100%; border-radius: 2px; background: var(--muted); opacity: .55; }
+  .badge { display: inline-block; font-size: 10.5px; font-weight: 650; letter-spacing: .03em; text-transform: uppercase;
+           padding: 1px 6px; border-radius: 4px; margin-left: 6px; vertical-align: 1px;
+           color: var(--b); background: color-mix(in srgb, var(--b) 13%, transparent); }
+  .b-safe { --b: var(--safe); } .b-rebuild { --b: var(--rebuild); } .b-review { --b: var(--review); } .b-info { --b: var(--info); }
+  .stale { color: var(--review); }
+  input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+  input[type=checkbox]:disabled { opacity: .3; cursor: default; }
+  input[type=search] { font: inherit; background: var(--panel); color: var(--ink); border: 1px solid var(--line);
+                       border-radius: 7px; padding: 5px 10px; width: 220px; }
+  footer { position: fixed; bottom: 0; left: 0; right: 0; background: var(--panel); border-top: 1px solid var(--line);
+           padding: 12px 28px; display: flex; align-items: center; gap: 14px; z-index: 6; }
+  footer strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: none; align-items: center; justify-content: center; z-index: 10; }
+  .modal-bg.show { display: flex; }
+  .modal { background: var(--panel); border-radius: 12px; width: min(760px, 92vw); max-height: 84vh; display: flex; flex-direction: column;
+           box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+  .modal h3 { margin: 0; padding: 16px 18px 6px; font-size: 16px; }
+  .modal .list { overflow: auto; padding: 4px 18px; flex: 1; }
+  .modal .row { padding: 7px 0; border-bottom: 1px solid var(--line); display: flex; gap: 10px; }
+  .modal .row > :first-child { flex: 1; min-width: 0; }
+  .modal .actions { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--line); align-items: center; }
+  .ok { color: var(--safe); } .fail { color: var(--review); }
+  .empty { padding: 14px; color: var(--muted); }
+  .grp td { background: var(--bg); font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 14px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <img src="/logo.svg" width="30" height="30" alt=""><h1>Clearwave</h1>
+    <span class="muted small" id="scanned"></span>
+    <span class="spacer"></span>
+    <input type="search" id="q" placeholder="Filter by name or path">
+    <label class="small muted">Stale after
+      <select id="stale">
+        <option value="14">14 days</option><option value="30" selected>30 days</option>
+        <option value="60">60 days</option><option value="90">90 days</option>
+      </select>
+    </label>
+    <button id="rescan">Rescan</button>
+  </div>
+  <div class="disk">
+    <div class="disk-label">
+      <div><strong id="free">–</strong> <span class="muted">free of <span id="total">–</span></span></div>
+      <div class="muted small" id="phase"></div>
+    </div>
+    <div class="bar" id="bar"></div>
+    <div class="legend" id="legend"></div>
+    <div class="progress" id="prog" style="visibility:hidden"><div></div></div>
+  </div>
+</header>
+
+<main>
+  <div class="summary" id="summary"></div>
+  <div id="sections"></div>
+</main>
+
+<footer>
+  <div><strong id="selSize">0 B</strong> <span class="muted" id="selCount">selected</span></div>
+  <span class="spacer"></span>
+  <button id="clearSel">Clear selection</button>
+  <button class="primary" id="review" disabled>Review & clean…</button>
+</footer>
+
+<div class="modal-bg" id="modal">
+  <div class="modal">
+    <h3 id="mTitle">Review</h3>
+    <div class="muted small" style="padding:0 18px 8px" id="mSub"></div>
+    <div class="list" id="mList"></div>
+    <div class="actions">
+      <span class="muted small spacer" id="mStatus"></span>
+      <button id="mCancel">Cancel</button>
+      <button class="primary" id="mGo">Clean now</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const TOKEN = "__TOKEN__";
+const $ = (s) => document.querySelector(s);
+const api = (path, body) => fetch(path, {
+  method: body ? "POST" : "GET",
+  headers: { "X-Token": TOKEN, "Content-Type": "application/json" },
+  body: body ? JSON.stringify(body) : undefined,
+}).then((r) => r.json());
+
+let S = null;                 // last state from the server
+const selected = new Set();
+const openSecs = new Set(["projects", "caches", "docker"]);
+let initialised = false;      // pre-selection applied for this scan
+let lastScanAt = null;
+let filter = "";
+let mode = "idle";            // idle | cleaning | done
+
+const fmt = (b) => {
+  if (b == null) return "–";
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; b = Math.abs(b);
+  while (b >= 1000 && i < u.length - 1) { b /= 1000; i++; }
+  return (i >= 3 ? b.toFixed(1) : Math.round(b)) + " " + u[i];
+};
+const ago = (t) => {
+  if (!t) return "";
+  const d = (Date.now() / 1000 - t) / 86400;
+  if (d < 1) return "today";
+  if (d < 2) return "yesterday";
+  if (d < 60) return Math.round(d) + " days ago";
+  if (d < 730) return Math.round(d / 30) + " months ago";
+  return Math.round(d / 365) + " years ago";
+};
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const shortPath = (p) => p && S ? p.replace(S.home, "~") : (p || "");
+const riskLabel = { safe: "safe", rebuild: "rebuildable", review: "review", info: "view only" };
+const COLORS = ["--c1", "--c2", "--c3", "--c4", "--c5", "--c6", "--c7", "--c8"];
+
+function itemsOf(cat) {
+  const q = filter.toLowerCase();
+  return S.items.filter((i) => i.cat === cat &&
+    (!q || i.name.toLowerCase().includes(q) || (i.path || "").toLowerCase().includes(q)))
+    .sort((a, b) => b.size - a.size);
+}
+
+function renderDisk() {
+  const d = S.disk; if (!d.total) return;
+  $("#free").textContent = fmt(d.free);
+  $("#total").textContent = fmt(d.total);
+  const home = S.overview || [];
+  const homeSum = home.reduce((a, e) => a + e.size, 0);
+  const parts = home.slice(0, 10).map((e, i) => ({ name: e.name, size: e.size, c: `var(${COLORS[i % COLORS.length]})` }));
+  const rest = home.slice(10).reduce((a, e) => a + e.size, 0);
+  if (rest) parts.push({ name: "Other home folders", size: rest, c: "var(--muted)" });
+  const system = Math.max(d.used - homeSum, 0);
+  if (home.length) parts.push({ name: "macOS, apps & other users", size: system, c: "color-mix(in srgb, var(--muted) 45%, var(--bar-bg))" });
+  else parts.push({ name: "Used", size: d.used, c: "var(--muted)" });
+  parts.push({ name: "Free", size: d.free, c: "var(--free)" });
+  $("#bar").innerHTML = parts.map((p) =>
+    `<div title="${esc(p.name)}: ${fmt(p.size)}" style="width:${(p.size / d.total * 100).toFixed(2)}%;background:${p.c}"></div>`).join("");
+  $("#legend").innerHTML = parts.map((p) => `<span style="--c:${p.c}">${esc(p.name)} ${fmt(p.size)}</span>`).join("");
+}
+
+function renderSummary() {
+  const cleanable = S.items.filter((i) => i.action);
+  const sum = (f) => cleanable.filter(f).reduce((a, i) => a + i.size, 0);
+  const cards = [
+    ["Safe to remove", sum((i) => i.risk === "safe"), "Caches and unused build data"],
+    ["Rebuildable", sum((i) => i.risk === "rebuild"), "Dependencies you can reinstall"],
+    ["Needs a look", sum((i) => i.risk === "review"), "Your files, volumes, worktrees"],
+    ["Stale projects", S.items.filter((i) => i.cat === "projects" && i.stale).reduce((a, i) => a + i.size, 0),
+      `Untouched for ${$("#stale").value}+ days`],
+  ];
+  $("#summary").innerHTML = cards.map(([t, v, s]) =>
+    `<div class="card"><div class="muted small">${t}</div><div class="v">${fmt(v)}</div><div class="muted small">${s}</div></div>`).join("");
+}
+
+function rowHtml(i, max) {
+  const can = !!i.action;
+  const sizeTxt = i.size_unknown ? "?" : (i.size_is_max ? "≤ " : "") + fmt(i.size);
+  const when = i.last_used ? `<span class="${i.stale ? "stale" : ""}">${ago(i.last_used)}</span>` : "";
+  const action = i.action === "trash" ? "to Trash" : i.action === "command" ? "runs: " + (i.cmd || []).slice(0, 4).join(" ") : "";
+  return `<tr data-id="${i.id}">
+    <td class="cb"><input type="checkbox" ${can ? "" : "disabled"} ${selected.has(i.id) ? "checked" : ""}></td>
+    <td><div class="name">${esc(i.name)}<span class="badge b-${i.risk}">${riskLabel[i.risk] || i.risk}</span></div>
+      ${i.path ? `<div class="path">${esc(shortPath(i.path))}</div>` : ""}
+      <div class="note">${esc(i.note || "")}${action ? ` <span class="path">· ${esc(action)}</span>` : ""}</div></td>
+    <td class="when">${when}</td>
+    <td class="size">${sizeTxt}<div class="sbar"><div style="width:${Math.max(1, i.size / max * 100)}%"></div></div></td>
+    <td class="act">${i.path ? `<button class="link reveal">Show</button>` : ""}</td>
+  </tr>`;
+}
+
+function renderSections() {
+  const html = S.categories.map((c) => {
+    const items = itemsOf(c.key);
+    const total = items.reduce((a, i) => a + i.size, 0);
+    const sel = items.filter((i) => selected.has(i.id)).reduce((a, i) => a + i.size, 0);
+    const max = Math.max(1, ...items.map((i) => i.size));
+    let rows;
+    if (!items.length) rows = `<div class="empty">${S.scanning ? "Scanning…" : "Nothing found."}</div>`;
+    else if (c.key === "files") {
+      const kinds = {};
+      items.forEach((i) => (kinds[i.kind || "File"] ||= []).push(i));
+      rows = "<table>" + Object.entries(kinds).map(([k, list]) =>
+        `<tr class="grp"><td colspan="5">${esc(k)} · ${fmt(list.reduce((a, i) => a + i.size, 0))}</td></tr>` +
+        list.map((i) => rowHtml(i, max)).join("")).join("") + "</table>";
+    } else rows = "<table>" + items.map((i) => rowHtml(i, max)).join("") + "</table>";
+    const tools = c.key === "apps" ? "" : `<div class="tools">
+        <button class="link" data-sel="all">Select all</button>
+        ${c.key === "projects" ? `<button class="link" data-sel="stale">Select stale only</button>` : ""}
+        ${["caches", "tools", "docker"].includes(c.key) ? `<button class="link" data-sel="safe">Select safe only</button>` : ""}
+        <button class="link" data-sel="none">Select none</button>
+        <span class="muted small" style="margin-left:auto">${esc(c.desc)}</span></div>`;
+    return `<section data-cat="${c.key}" class="${openSecs.has(c.key) ? "open" : ""}">
+      <div class="sec-head"><span class="chev">▶</span><h2>${esc(c.title)}</h2>
+        <span class="muted small">${items.length} item${items.length === 1 ? "" : "s"}</span>
+        <span class="spacer"></span><span class="sec-sel">${sel ? fmt(sel) + " selected" : ""}</span>
+        <span class="sec-size">${fmt(total)}</span></div>
+      <div class="sec-body">${tools}${rows}</div></section>`;
+  }).join("");
+  $("#sections").innerHTML = html;
+}
+
+function renderFooter() {
+  const items = S.items.filter((i) => selected.has(i.id));
+  const size = items.reduce((a, i) => a + (i.size_unknown ? 0 : i.size), 0);
+  $("#selSize").textContent = fmt(size);
+  $("#selCount").textContent = `selected · ${items.length} item${items.length === 1 ? "" : "s"}`;
+  $("#review").disabled = !items.length || S.scanning || S.cleaning;
+}
+
+function renderAll() {
+  if (!S) return;
+  $("#scanned").textContent = S.scanned_at ? "Scanned " + new Date(S.scanned_at * 1000).toLocaleTimeString() : "";
+  renderDisk(); renderSummary(); renderSections(); renderFooter();
+}
+
+function applyPreselect() {
+  selected.clear();
+  S.items.forEach((i) => { if (i.preselect && i.action) selected.add(i.id); });
+}
+
+function restale() {
+  const days = +$("#stale").value;
+  const now = Date.now() / 1000;
+  S.items.forEach((i) => {
+    if (i.cat !== "projects") return;
+    i.stale = !i.last_used || (now - i.last_used) / 86400 > days;
+  });
+}
+
+async function poll() {
+  try {
+    const s = await api("/api/state");
+    const scanChanged = s.scanned_at !== lastScanAt;
+    const keepOpen = S && !scanChanged;
+    S = s;
+    restale();
+    if (scanChanged && s.scanned_at) { lastScanAt = s.scanned_at; applyPreselect(); }
+    for (const id of [...selected]) if (!S.items.some((i) => i.id === id)) selected.delete(id);
+    const busy = s.scanning || s.cleaning;
+    $("#prog").style.visibility = busy ? "visible" : "hidden";
+    $("#prog > div").style.width = ((s.progress || 0) * 100) + "%";
+    $("#phase").textContent = s.error ? "Error: " + s.error : (s.phase || "");
+    $("#rescan").disabled = busy;
+    if (mode === "cleaning") updateCleanModal();
+    if (!keepOpen || scanChanged || busy || !initialised) renderAll();
+    else { renderDisk(); renderFooter(); }
+    initialised = true;
+    setTimeout(poll, busy ? 700 : 4000);
+  } catch (e) {
+    $("#phase").textContent = "Clearwave server is not running. Open Clearwave.app again.";
+    setTimeout(poll, 3000);
+  }
+}
+
+// ---- events
+$("#sections").addEventListener("click", async (e) => {
+  const sec = e.target.closest("section");
+  if (!sec) return;
+  const cat = sec.dataset.cat;
+  if (e.target.closest(".sec-head")) {
+    openSecs.has(cat) ? openSecs.delete(cat) : openSecs.add(cat);
+    sec.classList.toggle("open");
+    return;
+  }
+  const selBtn = e.target.closest("[data-sel]");
+  if (selBtn) {
+    const how = selBtn.dataset.sel;
+    itemsOf(cat).forEach((i) => {
+      if (!i.action) return;
+      const on = how === "all" || (how === "stale" && i.stale) || (how === "safe" && i.risk === "safe");
+      on ? selected.add(i.id) : selected.delete(i.id);
+    });
+    renderAll();
+    return;
+  }
+  const tr = e.target.closest("tr[data-id]");
+  if (!tr) return;
+  if (e.target.closest(".reveal")) { api("/api/reveal", { id: tr.dataset.id }); return; }
+  if (e.target.matches("input[type=checkbox]")) {
+    e.target.checked ? selected.add(tr.dataset.id) : selected.delete(tr.dataset.id);
+    renderSummary(); renderFooter();
+    sec.querySelector(".sec-sel").textContent = (() => {
+      const s = itemsOf(cat).filter((i) => selected.has(i.id)).reduce((a, i) => a + i.size, 0);
+      return s ? fmt(s) + " selected" : "";
+    })();
+  }
+});
+
+$("#q").addEventListener("input", (e) => { filter = e.target.value; renderSections(); });
+$("#stale").addEventListener("change", () => { restale(); renderAll(); });
+$("#rescan").addEventListener("click", async () => {
+  await api("/api/scan", { stale_days: +$("#stale").value });
+  setTimeout(poll, 200);
+});
+$("#clearSel").addEventListener("click", () => { selected.clear(); renderAll(); });
+
+// ---- review & clean
+function openReview() {
+  const items = S.items.filter((i) => selected.has(i.id));
+  const order = { delete: 0, command: 1, trash: 2 };
+  items.sort((a, b) => order[a.action] - order[b.action] || b.size - a.size);
+  const verb = { delete: "Delete permanently", command: "Run command", trash: "Move to Trash" };
+  mode = "review";
+  $("#mTitle").textContent = `Clean ${items.length} item${items.length === 1 ? "" : "s"} · about ${fmt(items.reduce((a, i) => a + (i.size_unknown ? 0 : i.size), 0))}`;
+  $("#mSub").textContent = "Check the list. Deleted folders don't go to the Trash; large files do.";
+  $("#mList").innerHTML = items.map((i) => `<div class="row" data-id="${i.id}"><div>
+      <div class="name">${esc(i.name)} <span class="badge b-${i.risk}">${riskLabel[i.risk]}</span></div>
+      <div class="path">${esc(i.action === "command" ? "$ " + i.cmd.join(" ") : shortPath(i.path))}</div></div>
+      <div class="small muted" style="white-space:nowrap;text-align:right">${verb[i.action]}<br>${i.size_unknown ? "" : fmt(i.size)}</div>
+      <div class="small res" style="width:110px;text-align:right"></div></div>`).join("");
+  $("#mStatus").textContent = "";
+  $("#mGo").style.display = ""; $("#mGo").disabled = false;
+  $("#mCancel").textContent = "Cancel";
+  $("#modal").classList.add("show");
+}
+
+function updateCleanModal() {
+  (S.clean_log || []).forEach((l) => {
+    const el = document.querySelector(`#mList .row[data-id="${l.id}"] .res`);
+    if (el && !el.textContent) { el.textContent = l.ok ? "✓ " + l.msg : "✕ " + l.msg; el.className = "small res " + (l.ok ? "ok" : "fail"); el.title = l.msg; }
+  });
+  $("#mStatus").textContent = S.cleaning ? S.phase : `Done. Freed ${fmt(S.last_freed || 0)} · ${fmt(S.disk.free)} free now`;
+  if (!S.cleaning) { mode = "done"; $("#mCancel").textContent = "Close"; $("#mGo").style.display = "none"; }
+}
+
+$("#review").addEventListener("click", openReview);
+$("#mCancel").addEventListener("click", () => {
+  if (mode === "cleaning") return;
+  $("#modal").classList.remove("show");
+  if (mode === "done") renderAll();
+  mode = "idle";
+});
+$("#mGo").addEventListener("click", async () => {
+  const ids = [...document.querySelectorAll("#mList .row")].map((r) => r.dataset.id);
+  $("#mGo").disabled = true;
+  const r = await api("/api/clean", { ids });
+  if (r.error) { $("#mStatus").textContent = "Busy, try again in a moment."; $("#mGo").disabled = false; return; }
+  mode = "cleaning";
+  setTimeout(poll, 300);
+});
+
+poll();
+</script>
+</body>
+</html>
