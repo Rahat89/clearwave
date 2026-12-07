@@ -9,12 +9,14 @@ system caches) and turns the findings into ranked recommendations.
 Nothing is removed unless it is selected in the UI and confirmed, and only
 items found by the scan can be cleaned: the API never accepts arbitrary paths.
 """
+import ctypes
 import json
 import os
 import plistlib
 import re
 import secrets
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -101,6 +103,87 @@ def du_one(path):
         return int(first) * 1024 if first.isdigit() else 0
     except Exception:  # noqa: BLE001
         return 0
+
+
+# ---- sizes that don't count shared blocks twice
+# APFS can store copies of a file as "clones" that share the same blocks on disk. `du` counts every
+# clone at full size, so a folder full of copies can look bigger than the whole disk. This walk counts
+# each set of clones (and each hard-linked file) once.
+_libc = None
+_ATTRLIST = struct.pack("HHIIIII", 5, 0, 0, 0, 0, 0, 0x8 | 0x100 | 0x200)   # private size, clone id, flags
+
+
+def _clone_info(path, buf):
+    """(private bytes, clone id, may share blocks) for a file, or None."""
+    global _libc
+    try:
+        if _libc is None:
+            _libc = ctypes.CDLL(None, use_errno=True)
+        if _libc.getattrlist(os.fsencode(path), _ATTRLIST, buf, 64, 0x1 | 0x20) != 0:   # no follow, extended
+            return None
+        _, private, clone_id, flags = struct.unpack_from("<IqQQ", buf.raw)
+        return private, clone_id, bool(flags & 1)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def real_sizes(root, keep_depth=0, max_files=3000000):
+    """Walk `root` and return {dir: bytes} for folders down to keep_depth, counting shared blocks once.
+
+    Returns None if the folder can't be read or is too large to walk this way.
+    """
+    try:
+        dev = os.lstat(root).st_dev
+    except OSError:
+        return None
+    buf = ctypes.create_string_buffer(64)
+    inodes, clones, out = set(), set(), {}
+    count = [0]
+
+    def walk(d, depth):
+        total = 0
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            entries = []
+        for e in entries:
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_dev != dev:
+                continue
+            total += 0 if e.is_file(follow_symlinks=False) else st.st_blocks * 512
+            if e.is_dir(follow_symlinks=False):
+                total += walk(e.path, depth + 1)
+                continue
+            if not e.is_file(follow_symlinks=False):
+                continue
+            count[0] += 1
+            if count[0] > max_files:
+                raise OverflowError
+            size = st.st_blocks * 512
+            if st.st_nlink > 1:
+                if st.st_ino in inodes:
+                    continue
+                inodes.add(st.st_ino)
+            if size:
+                info = _clone_info(e.path, buf)
+                if info and info[2]:
+                    if info[1] in clones:
+                        size = max(info[0], 0)      # only the blocks this copy doesn't share
+                    else:
+                        clones.add(info[1])
+            total += size
+        if depth <= keep_depth:
+            out[d] = total
+        return total
+
+    try:
+        walk(root, 0)
+    except (OverflowError, RecursionError):
+        return None
+    return out
 
 
 def disk_info():
@@ -1251,6 +1334,13 @@ def do_scan():
         with ThreadPoolExecutor(2) as side:
             big = side.submit(find_big_files)
             roots, sizes, git_dirs, artifacts = walk_disk(store, expected)
+            # The temp area is where tools leave cloned copies; measure it without double counting.
+            tr = os.path.dirname(TEMP) if TEMP else None
+            fixed = real_sizes(tr, KEEP_DEPTH) if tr and tr in sizes else None
+            if fixed and fixed.get(tr, 0) < sizes[tr]:
+                for k in list(sizes):
+                    if k == tr or k.startswith(tr + "/"):
+                        sizes[k] = min(sizes[k], fixed[k]) if k in fixed else sizes[k]
             SIZES.clear()
             SIZES.update(sizes)
             ROOTS = roots
@@ -1283,6 +1373,15 @@ def do_scan():
                 stage("files", d_files, big.result())
                 for f in futs:
                     f.result()
+        # Big cache-type findings: never claim more than deleting them frees.
+        set_scan(phase="Checking sizes", pct=0.99)
+        for i in it.d.values():
+            if (i.get("action") == "delete" and i.get("path") and i["size"] >= 1 << 30 and not i.get("parts")
+                    and i["group"] in ("system", "packages", "editors", "ai") and os.path.isdir(i["path"])
+                    and not os.path.islink(i["path"])):
+                r = real_sizes(i["path"], 0, 400000)
+                if r and r.get(i["path"], i["size"]) < i["size"] * 0.95:
+                    i["size"] = r[i["path"]]
         walked = sum(SIZES.get(r, 0) for r in roots)
         os.makedirs(DATA_DIR, exist_ok=True)
         json.dump({"walked": walked}, open(os.path.join(DATA_DIR, "meta.json"), "w"))

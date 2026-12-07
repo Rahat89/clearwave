@@ -62,6 +62,9 @@ These exist because a wrong finding deletes someone's work. Keep them when addin
 - **A dependency folder tracked in git is source**, not build output: skip it.
 - **Sizes must be what cleaning frees.** Docker layers shared with an image and pnpm files shared
   with the store do not come back, so they are not counted.
+- **`du` counts APFS clones at full size each**, so a folder of cloned copies can look bigger than
+  the disk. `real_sizes()` counts each clone set once; the scan uses it for the temp area and for
+  cache findings of 1 GB or more. Home, Applications and Homebrew are still plain `du`.
 - **Only clean what the scan found.** The API takes item ids, never paths, and `safe_path` rejects
   anything outside the home folder, `/Applications` and the temp folder.
 - Say what is uncertain in the item's `note` (for example, app last-used dates are a best guess).
