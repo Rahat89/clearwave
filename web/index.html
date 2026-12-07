@@ -73,7 +73,7 @@
   .parts { margin-top: 6px; border-top: 1px solid var(--line); }
   .parts .p { display: flex; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); }
   .parts .p span:first-child { flex: 1; min-width: 0; word-break: break-all; }
-  .link { color: var(--mint); font-size: 12px; white-space: nowrap; }
+  .link { color: var(--mint); font-size: 12px; white-space: nowrap; padding: 3px 4px; border-radius: 4px; }
   .link:hover { text-decoration: underline; }
   .children { border-top: 1px solid var(--line); display: none; }
   .open > .children { display: block; }
@@ -258,7 +258,8 @@ function renderRec() {
     const list = Object.entries(map).map(([k, its]) => ({ k, its: its.sort((a, b) => b.size - a.size), size: its.reduce((a, i) => a + i.size, 0) })).sort((a, b) => b.size - a.size);
     if (!list.length) return;
     html += `<div class="tier-head"><b style="color:${color}">${name}</b><span class="muted" style="font-size:12.5px">${note}</span>
-      <span style="flex:1"></span><span class="muted num" style="font-size:12.5px">${fmt(list.reduce((a, b) => a + b.size, 0))}</span></div>`;
+      <span style="flex:1"></span><button class="link" data-act="tier-all" data-tier="${t}">Select all</button><button class="link" data-act="tier-none" data-tier="${t}">Deselect all</button>
+      <span class="muted num" style="font-size:12.5px;min-width:70px;text-align:right">${fmt(list.reduce((a, b) => a + b.size, 0))}</span></div>`;
     list.forEach(({ k, its, size }) => {
       const b = bundles[k] || { title: k, why: "", mark: "··" };
       const n = its.filter((i) => sel.has(i.id)).length;
@@ -287,7 +288,8 @@ function sidePanel(picked, sum, d) {
       <div style="display:flex;justify-content:space-between;font-size:12px" class="muted"><span>Free now ${fmt(d.free)}</span><span style="color:var(--mint)">After ${fmt(d.free + sum)}</span></div></div>
     <button class="primary" data-nav="clean" ${picked.length ? "" : "disabled"}>Clean ${fmt(sum)}</button>
     <button class="ghost" data-nav="pick-safe">Select only "No downside"</button>
-    <button class="ghost" data-nav="pick-none">Clear selection</button>
+    <button class="ghost" data-nav="pick-all">Select everything recommended</button>
+    <button class="ghost" data-nav="pick-none">Deselect everything</button>
     <span style="flex:1"></span>
     <div class="muted" style="font-size:12px;border-top:1px solid var(--line);padding-top:12px">Files you made go to the Trash. Caches and build output are deleted and rebuilt when needed.</div></aside>`;
 }
@@ -300,6 +302,8 @@ function renderGroup(key) {
   $("#view").innerHTML = `<div class="scroll" id="scroll">
     <div style="display:flex;align-items:flex-start;gap:16px"><div style="flex:1"><h1>${esc(g.title)}</h1><p class="sub">${esc(g.desc)}</p></div>
       <input type="search" id="q" placeholder="Filter" value="${esc(filter)}" aria-label="Filter"></div>
+    <div style="display:flex;gap:14px;align-items:center;margin:0 2px 8px"><button class="link" data-act="group-all">Select all</button><button class="link" data-act="group-none">Deselect all</button>
+      <span class="muted" style="font-size:12.5px">${list.filter((i) => i.action).length} of ${list.length} can be cleaned · ${list.filter((i) => sel.has(i.id)).length} selected</span></div>
     <div class="card">${list.length ? `<div class="children" style="display:block;border-top:0">${list.map((i) => itemRow(i)).join("")}</div>` : `<div class="row muted">Nothing found here.</div>`}</div>
   </div>${sidePanel(picked, sumSel(picked), st.disk)}`;
   const qi = $("#q"); qi.oninput = () => { filter = qi.value; const pos = qi.selectionStart; renderGroup(key); const n = $("#q"); n.focus(); n.setSelectionRange(pos, pos); };
@@ -418,6 +422,7 @@ document.addEventListener("click", async (e) => {
   if (nav === "privacy") return api("/api/open-privacy", {});
   if (nav === "pick-safe") { sel.clear(); items.forEach((i) => i.tier === 0 && i.action && sel.add(i.id)); return render(true); }
   if (nav === "pick-none") { sel.clear(); return render(true); }
+  if (nav === "pick-all") { recItems().forEach((i) => sel.add(i.id)); return render(true); }
   if (nav === "clean") return confirmClean();
   if (nav === "modal-close") return $("#modal").classList.remove("show");
   if (nav === "clean-go") {
@@ -430,6 +435,13 @@ document.addEventListener("click", async (e) => {
   if (nav) { if (st.scanning && nav !== "scan") return; view = nav; if (nav === "explore") ex = { path: "/", data: null, pick: null }; filter = ""; return render(); }
   if (act === "reveal") return api("/api/reveal", { id: t.dataset.id, path: t.dataset.path });
   if (act === "reveal-path") return api("/api/reveal", { path: t.dataset.path });
+  if (act === "tier-all" || act === "tier-none") { recItems().filter((i) => i.tier === +t.dataset.tier).forEach((i) => act === "tier-all" ? sel.add(i.id) : sel.delete(i.id)); return render(true); }
+  if (act === "group-all" || act === "group-none") {
+    const q = filter.toLowerCase();
+    groupItems(view.slice(2)).filter((i) => i.action && (!q || i.name.toLowerCase().includes(q) || (i.path || "").toLowerCase().includes(q)))
+      .forEach((i) => act === "group-all" ? sel.add(i.id) : sel.delete(i.id));
+    return render(true);
+  }
   if (act === "toggle") { const id = t.dataset.id; sel.has(id) ? sel.delete(id) : sel.add(id); return render(true); }
   if (act === "open") { const id = t.dataset.id; open.has(id) ? open.delete(id) : open.add(id); return render(true); }
   if (act === "open-bundle") { const k = t.dataset.key; open.has(k) ? open.delete(k) : open.add(k); return render(true); }
