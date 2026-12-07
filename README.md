@@ -2,22 +2,29 @@
 
 A developer-aware disk usage viewer and cleaner for macOS.
 
-Clearwave scans your disk and groups what's using space: app caches, developer tool caches,
-project dependencies (`node_modules`, `vendor`, build output), Docker/OrbStack data, git
-worktrees, large files and app data. You see everything first; nothing is removed until you
-select it and confirm.
+Clearwave walks the disk once, then shows what's using space and what is safe to remove:
 
-- Projects you haven't touched recently (last commit or file change) are marked stale and pre-selected.
-- Worktrees with uncommitted changes can't be removed.
-- Large files go to the Trash instead of being deleted.
-- The server listens on 127.0.0.1 only and accepts only items from its own scan.
+- **Recommended**: ranked findings in three tiers (no downside, worth it, your call). Every finding opens into its individual items.
+- **Explore disk**: a block map of the whole disk you can drill into.
+- **By tool**: projects (`node_modules`, `vendor`, build output), git worktrees in every repo, containers and VMs,
+  editors and IDEs, package caches, databases, AI tools, apps with their data, large files, system caches.
 
-## Run
+Nothing is removed until you select it and confirm. Files you made go to the Trash. Worktrees with
+uncommitted changes can't be removed. The scanner listens on 127.0.0.1 only and cleans only items from its own scan.
 
-Double-click `Clearwave.app` (copy `app/Clearwave.app` to `~/Applications`), or:
+## Build
 
 ```sh
-python3 server.py   # then open http://127.0.0.1:47821
+./build.sh          # builds build/Clearwave.app and installs it to ~/Applications
 ```
 
-Uses only the Python 3 standard library. The server exits 15 minutes after the window closes.
+Needs the Xcode command line tools (`swiftc`, `python3`). Give Clearwave Full Disk Access in
+System Settings > Privacy & Security so it can see every folder. The app is signed ad hoc, so macOS asks again after each rebuild.
+
+## Layout
+
+- `macos/main.swift`: the native window, which runs the scanner as a child process
+- `server.py`: scanner, detectors and cleaner (Python standard library only)
+- `web/index.html`: the UI
+
+For UI work without rebuilding: `CLEARWAVE_PORT=47900 python3 server.py`, then open http://127.0.0.1:47900.

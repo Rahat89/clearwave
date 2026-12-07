@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Clearwave: a developer-aware disk usage viewer and cleaner for macOS.
 
-Runs a small local server (127.0.0.1 only) that scans the disk in the
-background and serves a UI. Nothing is removed unless you select it in the UI
-and confirm. Only items found by the scan can be cleaned: the API never
-accepts arbitrary paths.
+A local server (127.0.0.1 only) that the Clearwave app window talks to. It walks
+the disk once with `du`, runs detectors over the result (projects, worktrees,
+containers, editors, package caches, databases, AI tools, apps, large files,
+system caches) and turns the findings into ranked recommendations.
+
+Nothing is removed unless it is selected in the UI and confirmed, and only
+items found by the scan can be cleaned: the API never accepts arbitrary paths.
 """
 import json
 import os
+import plistlib
 import re
 import secrets
 import shutil
@@ -17,78 +21,62 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.abspath(__file__))
-PORT = int(os.environ.get("CLEARWAVE_PORT", "47821"))
+WEB = os.path.join(HERE, "web")
 TOKEN = secrets.token_hex(16)
 DATA_VOLUME = "/System/Volumes/Data" if os.path.exists("/System/Volumes/Data") else "/"
+DATA_DIR = os.path.join(HOME, "Library/Application Support/Clearwave")
 DAY = 86400
+NOW = time.time
 
-# Folders searched for projects (node_modules, vendor, build output, worktrees).
-PROJECT_ROOTS = [os.path.join(HOME, d) for d in (
-    "Sites", "sandbox", "Study", "conductor", "Projects", "Code", "code",
-    "dev", "Developer", "work", "src", "repos", "go/src")]
+LIB = os.path.join(HOME, "Library")
+SUPPORT = os.path.join(LIB, "Application Support")
+CACHES = os.path.join(LIB, "Caches")
 
-# Dependency / build folders that can always be rebuilt from the project.
-ARTIFACT_DIRS = {
-    "node_modules": "npm/pnpm/yarn dependencies. Run install again to restore.",
-    ".next": "Next.js build output.",
-    ".nuxt": "Nuxt build output.",
-    ".turbo": "Turborepo cache.",
-    ".parcel-cache": "Parcel cache.",
-    ".angular": "Angular cache.",
-    ".svelte-kit": "SvelteKit build output.",
-    ".vite": "Vite cache.",
-}
-# Only counted when the marker file sits next to the folder.
-CONDITIONAL_DIRS = {
-    "vendor": ("composer.json", "Composer dependencies. Run composer install to restore."),
-    "target": ("Cargo.toml", "Rust build output. Run cargo build to restore."),
-    ".venv": ("pyproject.toml", "Python virtualenv."),
-    "venv": ("requirements.txt", "Python virtualenv."),
-}
-SKIP_WALK = {".git", "uploads", ".Trash", "Library", ".cache"}
 
-BIG_FILE_MB = 300
-INSTALLER_MB = 20
+def user_temp():
+    try:
+        out = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True).stdout.strip()
+        return os.path.realpath(out).rstrip("/") if out else None
+    except Exception:  # noqa: BLE001
+        return None
 
-state_lock = threading.Lock()
-state = {
-    "scanning": False, "phase": "", "progress": 0.0, "scanned_at": None,
-    "items": {}, "categories": [], "overview": [], "disk": {},
-    "cleaning": False, "clean_log": [], "error": None,
-}
-last_ping = time.time()
 
+TEMP = user_temp()
 
 # ---------------------------------------------------------------- helpers
-
-def run(cmd, timeout=600):
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           env=tool_env())
-        return p.returncode, p.stdout, p.stderr
-    except Exception as e:  # noqa: BLE001
-        return 1, "", str(e)
-
 
 _env = None
 
 
+def nvm_default_version():
+    base = os.path.join(HOME, ".nvm/versions/node")
+    try:
+        alias = open(os.path.join(HOME, ".nvm/alias/default")).read().strip()
+        versions = sorted(os.listdir(base))
+    except OSError:
+        return None
+    if alias in versions:
+        return alias
+    major = alias.lstrip("v").split(".")[0]
+    matches = [v for v in versions if v.lstrip("v").split(".")[0] == major]
+    return matches[-1] if matches else None
+
+
 def tool_env():
-    """PATH that includes Homebrew, nvm and Go, since a .app starts with a bare PATH."""
+    """PATH with Homebrew, nvm, Go and OrbStack: an app starts with a bare PATH."""
     global _env
     if _env is None:
         env = dict(os.environ)
-        extra = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin",
-                 os.path.join(HOME, "go/bin"), os.path.join(HOME, ".local/bin"),
-                 os.path.join(HOME, "Library/pnpm"),
-                 os.path.join(HOME, ".orbstack/bin")]
-        nvm_default = nvm_default_version()
-        if nvm_default:
-            extra.append(os.path.join(HOME, ".nvm/versions/node", nvm_default, "bin"))
-        env["PATH"] = ":".join(extra + [env.get("PATH", "/usr/bin:/bin")])
+        extra = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin", os.path.join(HOME, "go/bin"),
+                 os.path.join(HOME, ".local/bin"), os.path.join(LIB, "pnpm"), os.path.join(HOME, ".orbstack/bin")]
+        nd = nvm_default_version()
+        if nd:
+            extra.append(os.path.join(HOME, ".nvm/versions/node", nd, "bin"))
+        env["PATH"] = ":".join(extra + [env.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")])
         _env = env
     return _env
 
@@ -97,22 +85,21 @@ def which(name):
     return shutil.which(name, path=tool_env()["PATH"])
 
 
-def du(path):
-    """Size on disk in bytes (du -sk), 0 if unreadable."""
+def run(cmd, timeout=120):
     try:
-        p = subprocess.run(["du", "-sk", path], capture_output=True, text=True, timeout=900)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=tool_env())
+        return p.returncode, p.stdout, p.stderr
+    except Exception as e:  # noqa: BLE001
+        return 1, "", str(e)
+
+
+def du_one(path):
+    try:
+        p = subprocess.run(["du", "-sk", path], capture_output=True, text=True, timeout=600)
         first = p.stdout.strip().split("\t", 1)[0]
         return int(first) * 1024 if first.isdigit() else 0
     except Exception:  # noqa: BLE001
         return 0
-
-
-def parse_docker_size(s):
-    m = re.match(r"([\d.]+)\s*([kKMGT]?B)", s or "")
-    if not m:
-        return 0
-    mult = {"B": 1, "kB": 1e3, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}[m.group(2)]
-    return int(float(m.group(1)) * mult)
 
 
 def disk_info():
@@ -120,34 +107,728 @@ def disk_info():
     return {"total": u.total, "used": u.used, "free": u.free}
 
 
-def set_phase(phase, progress=None):
-    with state_lock:
-        state["phase"] = phase
-        if progress is not None:
-            state["progress"] = progress
-
-
-def nvm_default_version():
+def has_full_disk_access():
     try:
-        alias = open(os.path.join(HOME, ".nvm/alias/default")).read().strip()
+        os.listdir(os.path.join(LIB, "Safari"))
+        return True
+    except PermissionError:
+        return False
     except OSError:
+        return True
+
+
+def newest_mtime(path, limit=4000):
+    """Newest file modification time directly under path (bounded walk)."""
+    newest, n = 0, 0
+    try:
+        for root, dirs, files in os.walk(path):
+            for f in files:
+                try:
+                    m = os.lstat(os.path.join(root, f)).st_mtime
+                except OSError:
+                    continue
+                newest = max(newest, m)
+                n += 1
+            if n > limit:
+                break
+    except OSError:
+        pass
+    return newest or None
+
+
+def docker_size(s):
+    m = re.match(r"([\d.]+)\s*([kKMGT]?B)", s or "")
+    if not m:
+        return 0
+    return int(float(m.group(1)) * {"B": 1, "kB": 1e3, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}[m.group(2)])
+
+
+# ---------------------------------------------------------------- state
+
+lock = threading.Lock()
+S = {
+    "scanning": False, "cleaning": False, "phase": "", "path": "", "pct": 0.0, "bytes": 0,
+    "chips": {}, "items": {}, "rev": 0, "scanned_at": None, "disk": disk_info(), "error": None,
+    "clean": {"log": [], "total": 0, "freed": 0, "done": True}, "fda": has_full_disk_access(),
+    "scan_secs": None,
+}
+SIZES = {}      # path -> bytes for every directory the scan kept
+CHILDREN = {}   # path -> [child paths]
+ROOTS = []
+
+GROUPS = [
+    ("projects", "Projects", "Dependencies and build output in your projects, with what deleting each one really frees."),
+    ("worktrees", "Worktrees", "Found in every git repo on this Mac, not only in known folders."),
+    ("containers", "Containers & VMs", "Every container runtime and VM image, whichever tool created it."),
+    ("editors", "Editors & IDEs", "Caches, indexes, old versions and leftover workspace data."),
+    ("packages", "Package caches", "Downloads kept by package managers and toolchains."),
+    ("databases", "Databases", "Database servers on this Mac and the space each database uses."),
+    ("ai", "AI tools", "Local models, sandboxes and session history from AI apps."),
+    ("apps", "Apps", "Each app with the data it keeps, so you see its real footprint."),
+    ("files", "Large files", "Videos, database dumps, archives and installers."),
+    ("system", "System & caches", "App caches, temporary files, logs and the Trash."),
+]
+
+# bundle key -> (title, why, 2-letter mark)
+BUNDLES = {
+    "docker-cache": ("Docker build cache", "Unused build layers. The next build takes a little longer.", "Dk"),
+    "docker-anon": ("Anonymous Docker volumes", "Unnamed volumes that no container uses.", "Dk"),
+    "docker-images": ("Docker images no container uses", "Pulled or rebuilt when needed.", "Dk"),
+    "docker-volumes": ("Unused Docker volumes", "No container uses them, but some may hold database data. Check first.", "Dk"),
+    "docker-stopped": ("Stopped containers", "Containers that are not running.", "Dk"),
+    "docker-desktop": ("Docker Desktop leftovers", "Data left by Docker Desktop, which is not running.", "Dk"),
+    "db-logs": ("Database logs", "Binary logs kept by the database server. Your databases are not touched.", "Db"),
+    "temp": ("Temporary files older than 3 days", "Left behind by test runs and build tools.", "Tm"),
+    "app-caches": ("App caches", "Rebuilt automatically when apps need them.", "Ca"),
+    "logs": ("Old logs", "Log files from apps and tools.", "Lg"),
+    "pkg-caches": ("Package caches", "Downloaded packages. They are downloaded again when needed.", "Pk"),
+    "editor-caches": ("Editor caches", "Indexes and caches. Rebuilt the next time the editor opens.", "Ed"),
+    "editor-orphans": ("Editor data for deleted folders", "Workspace data whose project folder no longer exists.", "Ed"),
+    "editor-old": ("Old editor versions", "Settings and data from versions you have since upgraded.", "Ed"),
+    "tool-old-versions": ("Old versions of coding tools", "Kept after self-updates. The versions you run now stay.", "Ai"),
+    "ai-models": ("Re-downloadable AI models", "Downloaded again automatically if needed.", "Ai"),
+    "ai-sandbox": ("AI sandbox images", "Downloaded again the next time the app needs its sandbox.", "Ai"),
+    "ai-history": ("Old AI session history", "Session transcripts older than 30 days.", "Ai"),
+    "ai-local-models": ("Local AI models", "Models you downloaded. Only you know which you still use.", "Ai"),
+    "worktrees-done": ("Finished worktrees", "Clean, pushed or merged, and idle for 14+ days. Branches stay in the main repo.", "Wt"),
+    "stale-deps": ("Dependencies in idle projects", "No commits or edits for 30+ days. Reinstall with one command.", "Nm"),
+    "old-installers": ("Old installers", "Installers older than 14 days. They go to the Trash.", "Dl"),
+    "old-dumps": ("Old database dumps", "Dumps older than 60 days. They go to the Trash.", "Dl"),
+    "videos": ("Large videos", "Only you know if you still want them. They go to the Trash.", "Mv"),
+    "old-archives": ("Old archives", "Large archives untouched for 90+ days. They go to the Trash.", "Ar"),
+    "old-node": ("Old Node versions", "Installed with nvm. Keep them if a project still needs one.", "Nd"),
+    "unused-apps": ("Apps you stopped using", "Not opened for 6+ months. The app and its data go to the Trash.", "Ap"),
+    "app-leftovers": ("Leftovers from removed apps", "Data whose app is no longer installed.", "Ap"),
+    "trash": ("Trash", "Emptying the Trash can't be undone.", "Tr"),
+    "backups": ("iPhone and iPad backups", "Local device backups.", "Bk"),
+    "xcode": ("Xcode build data", "Rebuilt the next time you build.", "Xc"),
+    "simulators": ("Simulators and device support", "Emulator images and old device symbols.", "Sm"),
+}
+
+
+def set_scan(**kw):
+    with lock:
+        S.update(kw)
+
+
+def chip(group, status, size=None):
+    with lock:
+        c = S["chips"].setdefault(group, {"status": "pending", "size": 0})
+        c["status"] = status
+        if size is not None:
+            c["size"] = size
+
+
+# ---------------------------------------------------------------- pass 1: one walk of the disk
+
+ARTIFACT_DIRS = {
+    "node_modules": "Dependencies. Run your package manager's install to restore.",
+    ".next": "Next.js build output.", ".nuxt": "Nuxt build output.", ".turbo": "Turborepo cache.",
+    ".parcel-cache": "Parcel cache.", ".angular": "Angular cache.", ".svelte-kit": "SvelteKit build output.",
+}
+CONDITIONAL_DIRS = {
+    "vendor": ("composer.json", "Composer dependencies. Run composer install to restore."),
+    "target": ("Cargo.toml", "Rust build output. Run cargo build to restore."),
+    ".venv": (None, "Python virtual environment. Recreate it from your requirements."),
+    "Pods": ("Podfile", "CocoaPods dependencies. Run pod install to restore."),
+    "build": ("build.gradle", "Gradle build output."),
+}
+KEEP_NAMES = set(ARTIFACT_DIRS) | set(CONDITIONAL_DIRS) | {".git"}
+KEEP_DEPTH = 4
+
+
+def pnpm_store():
+    if not which("pnpm"):
         return None
-    versions = sorted(os.listdir(os.path.join(HOME, ".nvm/versions/node"))) if os.path.isdir(
-        os.path.join(HOME, ".nvm/versions/node")) else []
-    if alias.startswith("v") and alias in versions:
-        return alias
-    matches = [v for v in versions if v.lstrip("v").split(".")[0] == alias.lstrip("v").split(".")[0]]
-    return matches[-1] if matches else None
+    code, out, _ = run(["pnpm", "store", "path"], timeout=30)
+    p = out.strip()
+    return p if code == 0 and os.path.isdir(p) else None
+
+
+def walk_disk(store, expected):
+    """Stream `du` over the whole disk once, keeping the sizes we need.
+
+    The pnpm store goes first so that files it shares (hard links) with
+    node_modules folders are counted in the store. Each node_modules then
+    reports only what deleting it would actually free.
+    """
+    roots = [HOME]
+    for p in ("/opt/homebrew", "/usr/local", "/Applications"):
+        if os.path.isdir(p) and not os.path.islink(p):
+            roots.append(p)
+    if TEMP:
+        roots.append(os.path.dirname(TEMP))
+    args = ["du", "-k", "-x"] + ([store] if store else []) + roots
+    sizes, git_dirs, artifacts = {}, [], []
+    root_depth = {r: r.count("/") for r in roots}
+    store_first, store_again = None, 0
+    seen_store = False
+    store_depth = store.count("/") if store else 0
+    scanned = 0
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1 << 20)
+    n = 0
+    for raw in proc.stdout:
+        n += 1
+        try:
+            kb, path = raw.decode("utf-8", "replace").rstrip("\n").split("\t", 1)
+            size = int(kb) * 1024
+        except ValueError:
+            continue
+        if store and (path == store or path.startswith(store + "/")):
+            if not seen_store:                      # first visit: the store's own sizes
+                if path.count("/") <= store_depth + 1:
+                    sizes[path] = size
+                if path == store:
+                    seen_store, store_first = True, size
+            elif path == store:                     # second visit, while walking the home folder
+                store_again = size
+            continue
+        if "/node_modules/" in path or "/.git/" in path:
+            continue
+        base = path[path.rfind("/") + 1:]
+        root = next((r for r in roots if path == r or path.startswith(r + "/")), None)
+        if root is None:
+            continue
+        depth = path.count("/") - root_depth[root]
+        if base in KEEP_NAMES:
+            sizes[path] = size
+            if base == ".git":
+                git_dirs.append(path)
+            else:
+                artifacts.append(path)
+        elif depth <= KEEP_DEPTH or path in WANTED:
+            sizes[path] = size
+        if depth == 2:
+            scanned += size
+        if n % 1500 == 0:
+            with lock:
+                S["path"] = path
+                S["bytes"] = scanned
+                S["pct"] = min(0.9, 0.9 * scanned / expected) if expected else min(0.9, n / 4e6)
+    proc.wait()
+    if store and store_first is not None:
+        # The second visit to the store only counted files nothing else links to.
+        fix = store_first - store_again
+        p = os.path.dirname(store)
+        while len(p) >= len(HOME):
+            if p in sizes:
+                sizes[p] += fix
+            if p == HOME:
+                break
+            p = os.path.dirname(p)
+    return roots, sizes, git_dirs, artifacts
+
+
+WANTED = set()   # deeper paths detectors want sized by the main walk
+
+
+def sz(path):
+    if path in SIZES:
+        return SIZES[path]
+    if not os.path.lexists(path):
+        return 0
+    if os.path.isfile(path) and not os.path.islink(path):
+        try:
+            return os.lstat(path).st_blocks * 512
+        except OSError:
+            return 0
+    v = du_one(path)
+    SIZES[path] = v
+    return v
+
+
+def build_children():
+    CHILDREN.clear()
+    for p in SIZES:
+        CHILDREN.setdefault(os.path.dirname(p), []).append(p)
+
+
+# ---------------------------------------------------------------- items
+
+class Items:
+    def __init__(self):
+        self.d = {}
+        self.n = 0
+        self.lock = threading.Lock()
+
+    def add(self, group, name, size, path=None, action=None, tier=None, bundle=None, note="", **kw):
+        """tier: 0 no downside, 1 worth it, 2 your call, None = not recommended."""
+        if size is None:
+            size = 0
+        with self.lock:
+            self.n += 1
+            i = "i%d" % self.n
+            item = {"id": i, "group": group, "name": name, "size": int(size), "path": path, "action": action,
+                    "tier": tier if action else None, "bundle": bundle, "note": note,
+                    "cmd": None, "last_used": None, "tag": None, "parts": None, "inside": None}
+            item.update(kw)
+            self.d[i] = item
+            return i
+
+
+def age_days(ts):
+    return (NOW() - ts) / DAY if ts else None
+
+
+# ---------------------------------------------------------------- detectors
+
+CACHE_OWNERS = {  # name under ~/Library/Caches or ~/.cache -> (group, bundle, label)
+    "ms-playwright": ("packages", "pkg-caches", "Playwright browsers"), "pnpm": ("packages", "pkg-caches", "pnpm cache"),
+    "Homebrew": ("packages", "pkg-caches", "Homebrew downloads"), "go-build": ("packages", "pkg-caches", "Go build cache"),
+    "composer": ("packages", "pkg-caches", "Composer cache"), "Yarn": ("packages", "pkg-caches", "Yarn cache"),
+    "pip": ("packages", "pkg-caches", "pip cache"), "CocoaPods": ("packages", "pkg-caches", "CocoaPods cache"),
+    "Cypress": ("packages", "pkg-caches", "Cypress browsers"), "electron": ("packages", "pkg-caches", "Electron downloads"),
+    "puppeteer": ("packages", "pkg-caches", "Puppeteer browsers"), "uv": ("packages", "pkg-caches", "uv cache"),
+    "node": ("packages", "pkg-caches", "Node download cache"), "typescript": ("packages", "pkg-caches", "TypeScript cache"),
+    "pypoetry": ("packages", "pkg-caches", "Poetry cache"), "node-gyp": ("packages", "pkg-caches", "node-gyp headers"),
+    "JetBrains": ("editors", "editor-caches", "JetBrains caches"), "Zed": ("editors", "editor-caches", "Zed cache"),
+    "com.microsoft.VSCode": ("editors", "editor-caches", "VS Code cache"),
+    "com.microsoft.VSCode.ShipIt": ("editors", "editor-caches", "VS Code update cache"),
+    "huggingface": ("ai", "ai-local-models", "Hugging Face models"),
+}
+
+
+def d_system(it):
+    for root in (CACHES, os.path.join(HOME, ".cache")):
+        if not os.path.isdir(root):
+            continue
+        for name in os.listdir(root):
+            p = os.path.join(root, name)
+            size = sz(p)
+            if size < 5 << 20:
+                continue
+            if name == "JetBrains" and os.path.isdir(p):
+                for v in os.listdir(p):
+                    vp = os.path.join(p, v)
+                    it.add("editors", v + ": caches and indexes", sz(vp), vp, "delete", 0, "editor-caches",
+                           "Rebuilt the next time the IDE opens. The first start re-indexes your projects.",
+                           last_used=newest_mtime(vp, 200))
+                continue
+            group, bundle, label = CACHE_OWNERS.get(name, ("system", "app-caches", name))
+            if name == "huggingface":
+                it.add(group, label, size, p, "delete", 2, bundle, "Models downloaded from Hugging Face.")
+                continue
+            it.add(group, label, size, p, "delete", 0 if size >= 30 << 20 else None, bundle,
+                   "Cache. It is rebuilt or downloaded again when needed.")
+    if TEMP and os.path.isdir(TEMP):
+        for name in os.listdir(TEMP):
+            p = os.path.join(TEMP, name)
+            size = sz(p)
+            if size < 10 << 20:
+                continue
+            try:
+                m = os.lstat(p).st_mtime
+            except OSError:
+                continue
+            m = max(m, newest_mtime(p, 300) or 0) if os.path.isdir(p) else m
+            old = age_days(m) > 3
+            it.add("system", "Temp: " + name, size, p, "delete", 0 if old else None, "temp",
+                   "Temporary files." + ("" if old else " Used in the last 3 days, so it may still be needed."),
+                   last_used=m)
+    if os.path.isdir(SUPPORT):
+        bases = [os.path.join(SUPPORT, n) for n in os.listdir(SUPPORT) if n not in VSCODE_LIKE]
+        chrome = os.path.join(SUPPORT, "Google/Chrome")
+        if os.path.isdir(chrome):
+            bases += [os.path.join(chrome, n) for n in os.listdir(chrome) if n == "Default" or n.startswith("Profile ")]
+        for base in bases:
+            parts = []
+            for sub in ELECTRON_CACHE_DIRS:
+                p = os.path.join(base, sub)
+                if os.path.isdir(p):
+                    s = sz(p)
+                    if s > 1 << 20:
+                        parts.append({"label": sub, "path": p, "size": s})
+            total = sum(x["size"] for x in parts)
+            if total > 20 << 20:
+                label = os.path.basename(base)
+                if "/Google/Chrome/" in base:
+                    label = "Chrome (%s)" % label
+                it.add("system", label + ": caches", total, base, "delete_parts", 0, "app-caches",
+                       "Web caches, compiled code and logs kept by the app. Rebuilt as you use it.", parts=parts)
+    logs = os.path.join(LIB, "Logs")
+    if os.path.isdir(logs):
+        for name in os.listdir(logs):
+            p = os.path.join(logs, name)
+            size = sz(p)
+            if size >= 20 << 20:
+                it.add("system", "Logs: " + name, size, p, "delete", 0, "logs", "Log files. Apps create new ones.")
+    trash = os.path.join(HOME, ".Trash")
+    size = sz(trash)
+    if size > 50 << 20:
+        it.add("system", "Trash", size, trash, "empty_trash", 1, "trash", "Everything in the Trash is deleted for good.")
+    backups = os.path.join(SUPPORT, "MobileSync/Backup")
+    if os.path.isdir(backups):
+        for name in os.listdir(backups):
+            p = os.path.join(backups, name)
+            it.add("system", "Device backup " + name[:8], sz(p), p, "trash", 2, "backups",
+                   "A local iPhone or iPad backup.", last_used=newest_mtime(p, 50))
+
+
+def d_packages(it, store):
+    def cache(name, rel, note, tier=0, bundle="pkg-caches"):
+        p = rel if rel.startswith("/") else os.path.join(HOME, rel)
+        if os.path.isdir(p):
+            size = sz(p)
+            if size > 5 << 20:
+                it.add("packages", name, size, p, "delete", tier, bundle, note)
+    cache("npm cache", ".npm/_cacache", "Downloaded npm packages.")
+    cache("Bun cache", ".bun/install/cache", "Downloaded Bun packages.")
+    cache("Yarn Berry cache", ".yarn/berry/cache", "Downloaded Yarn packages.")
+    cache("Composer cache", ".composer/cache", "Downloaded Composer packages.")
+    cache("Gradle caches", ".gradle/caches", "Gradle dependencies. Downloaded again on the next build.", 1)
+    cache("Maven repository", ".m2/repository", "Maven dependencies. Downloaded again on the next build.", 1)
+    cache("Cargo registry", ".cargo/registry", "Downloaded Rust crates.", 1)
+    cache("WP-CLI cache", ".wp-cli/cache", "Downloaded WordPress core and plugin zips.")
+    if store:
+        it.add("packages", "pnpm store: unused packages", 0, store, "command", 0, "pkg-caches",
+               "Removes packages in the pnpm store that no project links to. The store itself (%s) stays."
+               % human(sz(store)), cmd=["pnpm", "store", "prune"], size_unknown=True)
+        it.add("packages", "pnpm store", sz(store), store, None, None, None,
+               "Shared by every pnpm project. Files here are linked into node_modules folders, not copied.")
+    if which("go"):
+        code, out, _ = run(["go", "env", "GOMODCACHE"], timeout=30)
+        mod = out.strip()
+        if code == 0 and os.path.isdir(mod):
+            it.add("packages", "Go module cache", sz(mod), mod, "command", 1, "pkg-caches",
+                   "Downloaded Go modules. Go downloads them again on the next build.", cmd=["go", "clean", "-modcache"])
+    if which("brew"):
+        it.add("packages", "Homebrew: old versions", 0, None, "command", 0, "pkg-caches",
+               "Removes old versions of installed packages and stale downloads.",
+               cmd=["brew", "cleanup", "-s", "--prune=all"], size_unknown=True)
+    nvm = os.path.join(HOME, ".nvm/versions/node")
+    if os.path.isdir(nvm):
+        default = nvm_default_version()
+        for v in sorted(os.listdir(nvm)):
+            p = os.path.join(nvm, v)
+            if v == default:
+                it.add("packages", "Node %s (default)" % v, sz(p), p, None, None, None, "Your default nvm version.", tag="in use")
+            else:
+                it.add("packages", "Node " + v, sz(p), p, "delete", 2, "old-node",
+                       "Reinstall with `nvm install %s` if a project needs it." % v)
+
+
+VSCODE_LIKE = ["Code", "Code - Insiders", "Cursor", "Windsurf", "Antigravity", "VSCodium", "Trae", "Kiro"]
+ELECTRON_CACHE_DIRS = ["Cache", "Code Cache", "GPUCache", "CachedData", "CachedExtensionVSIXs", "CachedProfilesData",
+                       "DawnGraphiteCache", "DawnWebGPUCache", "Service Worker/CacheStorage", "Service Worker/ScriptCache",
+                       "Crashpad", "logs"]
+
+
+def d_editors(it):
+    jb = os.path.join(SUPPORT, "JetBrains")
+    if os.path.isdir(jb):
+        versions = {}
+        for name in os.listdir(jb):
+            m = re.match(r"^([A-Za-z]+)(\d{4}\.\d+)$", name)
+            if m:
+                versions.setdefault(m.group(1), []).append((m.group(2), name))
+        for product, vs in versions.items():
+            vs.sort()
+            for ver, name in vs[:-1]:
+                p = os.path.join(jb, name)
+                it.add("editors", "%s %s: old settings" % (product, ver), sz(p), p, "trash", 1, "editor-old",
+                       "You now use %s %s. Goes to the Trash." % (product, vs[-1][0]), last_used=newest_mtime(p, 200))
+            ver, name = vs[-1]
+            p = os.path.join(jb, name)
+            it.add("editors", "%s %s: settings and plugins" % (product, ver), sz(p), p, None, None, None,
+                   "Your current settings and plugins.", last_used=newest_mtime(p, 200), tag="in use")
+    for app in VSCODE_LIKE:
+        base = os.path.join(SUPPORT, app)
+        if not os.path.isdir(base):
+            continue
+        parts, total = [], 0
+        for sub in ELECTRON_CACHE_DIRS:
+            p = os.path.join(base, sub)
+            if os.path.isdir(p):
+                s = sz(p)
+                if s > 1 << 20:
+                    parts.append({"label": sub, "path": p, "size": s})
+                    total += s
+        if total > 5 << 20:
+            it.add("editors", app + ": caches", total, base, "delete_parts", 0, "editor-caches",
+                   "Caches, compiled code and logs. Rebuilt when the editor opens.", parts=parts)
+        ws = os.path.join(base, "User/workspaceStorage")
+        if os.path.isdir(ws):
+            orphans, live = [], 0
+            for name in os.listdir(ws):
+                p = os.path.join(ws, name)
+                folder = None
+                try:
+                    meta = json.load(open(os.path.join(p, "workspace.json")))
+                    uri = meta.get("folder") or ""
+                    if uri.startswith("file://"):
+                        from urllib.parse import unquote
+                        folder = unquote(uri[7:])
+                except (OSError, ValueError):
+                    pass
+                if folder and not os.path.exists(folder):
+                    orphans.append({"label": folder.replace(HOME, "~"), "path": p, "size": sz(p)})
+                else:
+                    live += sz(p)
+            if orphans:
+                orphans.sort(key=lambda o: -o["size"])
+                it.add("editors", "%s: data for %d deleted folders" % (app, len(orphans)),
+                       sum(o["size"] for o in orphans), ws, "delete_parts", 0, "editor-orphans",
+                       "Workspace state for project folders that no longer exist.", parts=orphans)
+            if live > 20 << 20:
+                it.add("editors", app + ": workspace data", live, ws, None, None, None,
+                       "Per-project state (open files, chat history, extension data) for folders that still exist.", tag="in use")
+        for ext_dir in (".vscode", ".cursor", ".windsurf", ".antigravity"):
+            pass
+    for ext_home, label in ((".vscode/extensions", "VS Code"), (".cursor/extensions", "Cursor"),
+                            (".windsurf/extensions", "Windsurf"), (".antigravity/extensions", "Antigravity")):
+        p = os.path.join(HOME, ext_home)
+        if os.path.isdir(p) and sz(p) > 50 << 20:
+            it.add("editors", label + ": extensions", sz(p), p, None, None, None,
+                   "Installed extensions. Remove the ones you don't use from inside the editor.", tag="in use")
+    zed = os.path.join(SUPPORT, "Zed")
+    if os.path.isdir(zed):
+        parts = []
+        for sub in ("languages", "node", "prettier"):
+            p = os.path.join(zed, sub)
+            if os.path.isdir(p) and sz(p) > 1 << 20:
+                parts.append({"label": sub, "path": p, "size": sz(p)})
+        if parts:
+            it.add("editors", "Zed: language servers and tools", sum(x["size"] for x in parts), zed, "delete_parts",
+                   None, "editor-caches", "Zed downloads these again when you open a file that needs them.", parts=parts)
+        for sub, note in (("extensions", "Installed Zed extensions."), ("external_agents", "AI agents Zed downloaded.")):
+            p = os.path.join(zed, sub)
+            if os.path.isdir(p) and sz(p) > 50 << 20:
+                it.add("editors", "Zed: " + sub.replace("_", " "), sz(p), p, None, None, None, note, tag="in use")
+    xc = os.path.join(LIB, "Developer")
+    for name, rel, tier, bundle, note in [
+        ("Xcode DerivedData", "Xcode/DerivedData", 0, "xcode", "Build output and indexes. Rebuilt on the next build."),
+        ("Xcode archives", "Xcode/Archives", 2, "xcode", "Archived builds. Keep the ones you need to re-symbolicate crashes."),
+        ("iOS device support", "Xcode/iOS DeviceSupport", 1, "simulators", "Debug symbols for devices you connected. Recreated on connect."),
+        ("Simulator caches", "CoreSimulator/Caches", 0, "simulators", "Simulator caches."),
+        ("Simulator devices", "CoreSimulator/Devices", 2, "simulators", "Simulator devices and their apps and data."),
+    ]:
+        p = os.path.join(xc, rel)
+        if os.path.isdir(p) and sz(p) > 20 << 20:
+            it.add("editors", name, sz(p), p, "delete", tier, bundle, note)
+    avd = os.path.join(HOME, ".android/avd")
+    if os.path.isdir(avd):
+        for name in os.listdir(avd):
+            if name.endswith(".avd"):
+                p = os.path.join(avd, name)
+                it.add("editors", "Android emulator: " + name[:-4], sz(p), p, "trash", 2, "simulators",
+                       "An Android virtual device.", last_used=newest_mtime(p, 50))
+
+
+def d_ai(it):
+    chrome = os.path.join(SUPPORT, "Google/Chrome/OptGuideOnDeviceModel")
+    if os.path.isdir(chrome) and sz(chrome) > 100 << 20:
+        it.add("ai", "Chrome on-device AI model", sz(chrome), chrome, "delete", 0, "ai-models",
+               "Gemini Nano, downloaded by Chrome. Chrome downloads it again if a page needs it.")
+    vm = os.path.join(SUPPORT, "Claude/vm_bundles")
+    if os.path.isdir(vm) and sz(vm) > 100 << 20:
+        it.add("ai", "Claude sandbox image", sz(vm), vm, "delete", 2, "ai-sandbox",
+               "The virtual machine Claude's desktop app uses to run code. Downloaded again when needed.",
+               last_used=newest_mtime(vm, 50))
+    for label, rel in (("Claude Code session history", ".claude/projects"), ("Codex session history", ".codex/sessions")):
+        base = os.path.join(HOME, rel)
+        if not os.path.isdir(base):
+            continue
+        old, count, total = 0, 0, sz(base)
+        cutoff = NOW() - 30 * DAY
+        for root, _dirs, files in os.walk(base):
+            for f in files:
+                try:
+                    st = os.lstat(os.path.join(root, f))
+                except OSError:
+                    continue
+                if st.st_mtime < cutoff:
+                    old += st.st_blocks * 512
+                    count += 1
+        if old > 20 << 20:
+            it.add("ai", label + ": older than 30 days", old, base, "delete_old", 2, "ai-history",
+                   "%d files from past sessions. You lose the ability to resume those sessions. "
+                   "Recent sessions (%s) are kept." % (count, human(max(total - old, 0))), days=30)
+    for label, rel in (("Ollama models", ".ollama/models"), ("LM Studio models", ".lmstudio/models"),
+                       ("LM Studio models", ".cache/lm-studio/models")):
+        p = os.path.join(HOME, rel)
+        if os.path.isdir(p) and sz(p) > 100 << 20:
+            it.add("ai", label, sz(p), p, "trash", 2, "ai-local-models",
+                   "Models you downloaded. Remove single models from inside the app.", last_used=newest_mtime(p, 100))
+
+
+def d_agents(it):
+    """Old versions that coding tools keep after they update themselves."""
+    vdir = os.path.join(HOME, ".local/share/claude/versions")
+    if os.path.isdir(vdir):
+        current = os.path.realpath(os.path.join(HOME, ".local/bin/claude"))
+        olds = [{"label": n, "path": os.path.join(vdir, n), "size": sz(os.path.join(vdir, n))}
+                for n in sorted(os.listdir(vdir)) if os.path.realpath(os.path.join(vdir, n)) != current]
+        if olds and os.path.exists(current):
+            it.add("ai", "Claude Code: %d old versions" % len(olds), sum(o["size"] for o in olds), vdir, "delete_parts",
+                   0, "tool-old-versions", "Kept after updates. The version you run now (%s) stays."
+                   % os.path.basename(current), parts=olds)
+    for pkg in ([os.path.join(HOME, ".codex/packages", n) for n in os.listdir(os.path.join(HOME, ".codex/packages"))]
+                if os.path.isdir(os.path.join(HOME, ".codex/packages")) else []):
+        rel = os.path.join(pkg, "releases")
+        if not os.path.isdir(rel):
+            continue
+        current = os.path.realpath(os.path.join(pkg, "current"))
+        olds = [{"label": n, "path": os.path.join(rel, n), "size": sz(os.path.join(rel, n))}
+                for n in sorted(os.listdir(rel)) if not current.startswith(os.path.realpath(os.path.join(rel, n)))]
+        if olds and os.path.exists(current) and current != os.path.realpath(pkg):
+            it.add("ai", "Codex: %d old releases" % len(olds), sum(o["size"] for o in olds), rel, "delete_parts",
+                   1, "tool-old-versions", "Kept after updates. The release in use stays.", parts=olds)
+    warp_old = os.path.join(SUPPORT, "dev.warp.Warp-Stable/old")
+    if os.path.isdir(warp_old) and sz(warp_old) > 20 << 20:
+        it.add("ai", "Warp: previous version", sz(warp_old), warp_old, "delete", 1, "tool-old-versions",
+               "The version Warp ran before its last update.", last_used=newest_mtime(warp_old, 50))
+    for label, p, note in [
+        ("Conductor: bundled agents", os.path.join(SUPPORT, "com.conductor.app/agent-binaries"),
+         "Copies of Claude Code and Codex that Conductor runs. Conductor downloads them again if removed."),
+        ("Conductor: repos and workspaces", os.path.join(HOME, "conductor"),
+         "Repos Conductor cloned and its workspaces. Workspaces also appear under Worktrees."),
+        ("T3 Code: data", os.path.join(HOME, ".t3"), "T3 Code's sessions and worktrees. Worktrees also appear under Worktrees."),
+        ("Claude Code: plugins and skills", os.path.join(HOME, ".claude/plugins"), "Installed plugins."),
+        ("Augment: IDE data", os.path.join(HOME, ".augmentcode"), "Data kept by the Augment plugin."),
+    ]:
+        if os.path.isdir(p) and sz(p) > 50 << 20:
+            it.add("ai", label, sz(p), p, None, None, None, note, tag="in use", last_used=newest_mtime(p, 100))
+
+
+def d_databases(it):
+    for datadir in ("/opt/homebrew/var/mysql", "/usr/local/var/mysql"):
+        if not os.path.isdir(datadir):
+            continue
+        logs, logsize = [], 0
+        try:
+            names = os.listdir(datadir)
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(datadir, n)
+            if re.match(r"^(binlog|mysql-bin)\.\d+$", n):
+                try:
+                    s = os.lstat(p).st_blocks * 512
+                except OSError:
+                    continue
+                logs.append({"label": n, "path": p, "size": s})
+                logsize += s
+        if logsize > 100 << 20 and which("mysql"):
+            logs.sort(key=lambda x: x["label"])
+            it.add("databases", "MySQL binary logs (%d files)" % len(logs), logsize, datadir, "command", 0, "db-logs",
+                   "A record of past changes, only needed for replication or point-in-time recovery. "
+                   "MySQL keeps the newest one. If the command can't log in, run it yourself in your MySQL client.",
+                   cmd=["mysql", "-uroot", "-e", "PURGE BINARY LOGS BEFORE NOW()"], parts=logs)
+        for n in names:
+            p = os.path.join(datadir, n)
+            if not os.path.isdir(p) or n.startswith("#") or n in ("mysql", "sys", "performance_schema"):
+                continue
+            s = sz(p)
+            if s < 20 << 20:
+                continue
+            last = newest_mtime(p, 500)
+            it.add("databases", "MySQL: " + n.replace("@002d", "-"), s, p, None, None, None,
+                   "A local database. To remove it, drop it from your database tool so MySQL stays consistent.",
+                   last_used=last, tag="idle" if (age_days(last) or 0) > 90 else "in use")
+    for label, paths in (("PostgreSQL data", ["/opt/homebrew/var/postgres", "/opt/homebrew/var/postgresql@14",
+                                              "/opt/homebrew/var/postgresql@15", "/opt/homebrew/var/postgresql@16",
+                                              "/opt/homebrew/var/postgresql@17", os.path.join(SUPPORT, "Postgres")]),
+                         ("MongoDB data", ["/opt/homebrew/var/mongodb"]), ("Redis data", ["/opt/homebrew/var/db/redis"]),
+                         ("DBngin databases", ["/Users/Shared/DBngin"]),
+                         ("Herd services", [os.path.join(SUPPORT, "Herd/config/services")]),
+                         ("Local sites", [os.path.join(HOME, "Local Sites")])):
+        for p in paths:
+            if os.path.isdir(p) and sz(p) > 20 << 20:
+                it.add("databases", label, sz(p), p, None, None, None, "Database files managed by the server.",
+                       last_used=newest_mtime(p, 300), tag="view only")
+
+
+def d_containers(it):
+    seen_endpoints = set()
+    contexts = []
+    if which("docker"):
+        code, out, _ = run(["docker", "context", "ls", "--format", "{{.Name}}\t{{.DockerEndpoint}}"], timeout=15)
+        for line in out.splitlines():
+            if "\t" in line:
+                name, ep = line.split("\t", 1)
+                sock = ep.replace("unix://", "")
+                real = os.path.realpath(sock)
+                if ep.startswith("unix://") and os.path.exists(sock) and real not in seen_endpoints:
+                    seen_endpoints.add(real)
+                    contexts.append(name)
+    for ctx in contexts:
+        code, out, _ = run(["docker", "--context", ctx, "system", "df", "-v", "--format", "json"], timeout=60)
+        if code != 0:
+            continue
+        try:
+            d = json.loads(out)
+        except ValueError:
+            continue
+        pre = ["docker", "--context", ctx]
+        label = "" if len(contexts) == 1 else " (%s)" % ctx
+        cache = [b for b in d.get("BuildCache") or [] if b.get("InUse") != "true"]
+        csize = sum(docker_size(b.get("Size")) for b in cache)
+        if csize:
+            it.add("containers", "Build cache%s: %d unused layers" % (label, len(cache)), csize, None, "command", 0,
+                   "docker-cache", "Layers cached from past builds. Builds are slower the first time after.",
+                   cmd=pre + ["builder", "prune", "-af"])
+        for im in d.get("Images") or []:
+            name = "%s:%s" % (im.get("Repository") or "<none>", im.get("Tag") or "<none>")
+            used = im.get("Containers") not in ("0", "", None)
+            it.add("containers", "Image " + name + label, docker_size(im.get("UniqueSize")), None,
+                   None if used else "command", None if used else 1, "docker-images",
+                   ("Used by %s container(s)." % im.get("Containers")) if used else
+                   "No container uses this image. Size shown is what only this image holds (shared layers excluded). "
+                   "Created %s." % (im.get("CreatedSince") or "?"),
+                   cmd=pre + ["image", "rm", im.get("ID", "")], tag="in use" if used else None)
+        for c in d.get("Containers") or []:
+            running = c.get("State") == "running"
+            it.add("containers", "Container " + c.get("Names", "") + label, docker_size(c.get("Size")), None,
+                   None if running else "command", None if running else 2, "docker-stopped",
+                   "%s · image %s" % (c.get("Status", ""), c.get("Image", "")),
+                   cmd=pre + ["container", "rm", c.get("ID", "")], tag="in use" if running else None)
+        for v in d.get("Volumes") or []:
+            name = v.get("Name", "")
+            labels = v.get("Labels") or ""
+            anon = "com.docker.volume.anonymous" in labels
+            used = v.get("Links") not in ("0", "", None)
+            proj = re.search(r"com\.docker\.compose\.project=([^,]+)", labels)
+            note = ("In use by %s container(s)" % v.get("Links")) if used else "No container uses this volume"
+            if proj:
+                note += " · compose project " + proj.group(1)
+            dbish = re.search(r"db|mysql|maria|postgres|mongo|redis|data", name, re.I)
+            if not used and dbish and not anon:
+                note += ". Looks like database data: check before removing"
+            it.add("containers", "Volume " + ((name[:12] + "… (anonymous)") if anon else name) + label,
+                   docker_size(v.get("Size")), None, None if used else "command",
+                   None if used else (0 if anon else 2), "docker-anon" if anon else "docker-volumes", note + ".",
+                   cmd=pre + ["volume", "rm", name], tag="in use" if used else None)
+    for label, p, note in [
+        ("OrbStack disk", os.path.join(LIB, "Group Containers/HUAQ24HBR6.dev.orbstack"),
+         "Holds every image, volume and Linux machine in OrbStack. It shrinks after you remove Docker data above."),
+        ("Colima VMs", os.path.join(HOME, ".colima"), "Colima virtual machines."),
+        ("Lima VMs", os.path.join(HOME, ".lima"), "Lima virtual machines."),
+        ("Podman data", os.path.join(HOME, ".local/share/containers"), "Podman images and containers."),
+        ("UTM virtual machines", os.path.join(LIB, "Containers/com.utmapp.UTM"), "UTM virtual machines."),
+        ("Parallels virtual machines", os.path.join(HOME, "Parallels"), "Parallels virtual machines."),
+        ("VMware virtual machines", os.path.join(HOME, "Virtual Machines.localized"), "VMware Fusion virtual machines."),
+        ("VirtualBox virtual machines", os.path.join(HOME, "VirtualBox VMs"), "VirtualBox virtual machines."),
+        ("Multipass instances", "/var/root/Library/Application Support/multipassd", "Multipass instances."),
+    ]:
+        if os.path.isdir(p) and sz(p) > 50 << 20:
+            it.add("containers", label, sz(p), p, None, None, None, note, tag="view only", last_used=newest_mtime(p, 50))
+    dd = os.path.join(LIB, "Containers/com.docker.docker")
+    if os.path.isdir(dd) and sz(dd) > 50 << 20:
+        running = run(["pgrep", "-f", "com.docker.backend"], timeout=5)[0] == 0
+        it.add("containers", "Docker Desktop data", sz(dd), dd, None if running else "trash",
+               None if running else 1, "docker-desktop",
+               "Docker Desktop's disk image, with its own images and volumes. " +
+               ("Docker Desktop is running." if running else "Docker Desktop is not running. Goes to the Trash."),
+               last_used=newest_mtime(dd, 100), tag="in use" if running else None)
 
 
 def project_activity(project):
-    """Newest of: last git commit, newest source file (artifact dirs skipped)."""
     newest = 0
     code, out, _ = run(["git", "-C", project, "log", "-1", "--format=%ct"], timeout=20)
     if code == 0 and out.strip().isdigit():
         newest = int(out.strip())
+    skip = KEEP_NAMES | {"uploads", "dist", "Library", ".cache"}
     count = 0
-    skip = set(ARTIFACT_DIRS) | set(CONDITIONAL_DIRS) | SKIP_WALK | {"dist", "build"}
     for root, dirs, files in os.walk(project):
         dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
         for f in files:
@@ -155,275 +836,231 @@ def project_activity(project):
                 m = os.lstat(os.path.join(root, f)).st_mtime
             except OSError:
                 continue
-            if m > newest:
-                newest = m
+            newest = max(newest, m)
             count += 1
-        if count > 25000:
+        if count > 20000:
             break
     return newest or None
 
 
-# ---------------------------------------------------------------- scanners
-# Every item: id, cat, name, path, size, action ("delete" | "trash" | "command" | None),
-# cmd, risk ("safe" | "rebuild" | "review" | "info"), note, last_used, stale, preselect
-
-def scan_overview():
-    entries = []
-    for name in os.listdir(HOME):
-        p = os.path.join(HOME, name)
-        if os.path.islink(p) or name in (".Trash",):
-            continue
-        entries.append(p)
-    # Library is huge, so split it one level so the overview is useful.
-    lib = os.path.join(HOME, "Library")
-    if lib in entries:
-        entries.remove(lib)
-    lib_children = [os.path.join(lib, n) for n in os.listdir(lib)] if os.path.isdir(lib) else []
-    with ThreadPoolExecutor(8) as ex:
-        sizes = dict(zip(entries, ex.map(du, entries)))
-        lib_sizes = dict(zip(lib_children, ex.map(du, lib_children)))
-    trash = du(os.path.join(HOME, ".Trash"))
-    out = []
-    small = 0
-    for p, s in sizes.items():
-        if s >= 1 << 30:
-            out.append({"name": "~/" + os.path.basename(p), "path": p, "size": s})
-        else:
-            small += s
-    for p, s in lib_sizes.items():
-        if s >= 1 << 30:
-            out.append({"name": "~/Library/" + os.path.basename(p), "path": p, "size": s})
-        else:
-            small += s
-    if trash:
-        out.append({"name": "Trash", "path": os.path.join(HOME, ".Trash"), "size": trash})
-    out.append({"name": "Other home files", "path": HOME, "size": small})
-    out.sort(key=lambda e: -e["size"])
-    return out
+def in_user_projects(path):
+    """True for paths in the user's own folders (not Library, dotfolders or system roots)."""
+    if not path.startswith(HOME + "/"):
+        return False
+    first = path[len(HOME) + 1:].split("/", 1)[0]
+    return not first.startswith(".") and first not in ("Library", "Applications", "Pictures", "Music", "Movies", "go")
 
 
-def scan_caches(add):
-    roots = [os.path.join(HOME, "Library/Caches"), os.path.join(HOME, ".cache")]
-    paths = []
-    for r in roots:
-        if os.path.isdir(r):
-            paths += [os.path.join(r, n) for n in os.listdir(r)]
-    with ThreadPoolExecutor(8) as ex:
-        sizes = list(ex.map(du, paths))
-    for p, s in zip(paths, sizes):
-        if s < 1 << 20:
-            continue
-        name = os.path.basename(p)
-        add(cat="caches", name=name, path=p, size=s, action="delete", risk="safe",
-            note="App or tool cache. It is rebuilt when needed.", preselect=s > 50 << 20)
+def d_worktrees(it, git_dirs):
+    repos = [os.path.dirname(g) for g in git_dirs if in_user_projects(g) or g.startswith(HOME + "/.")]
+    repos = [r for r in repos if "/vendor/" not in r and "/.cache/" not in r and "/Library/" not in r]
+    found = {}
 
-
-def scan_tool_caches(add):
-    npm = os.path.join(HOME, ".npm/_cacache")
-    if os.path.isdir(npm):
-        add(cat="tools", name="npm cache", path=npm, size=du(npm), action="delete", risk="safe",
-            note="Downloaded npm packages. npm downloads them again when needed.", preselect=True)
-    if which("pnpm"):
-        code, out, _ = run(["pnpm", "store", "path"], timeout=30)
-        store = out.strip()
-        if code == 0 and os.path.isdir(store):
-            add(cat="tools", name="pnpm store (prune unused)", path=store, size=du(store),
-                action="command", cmd=["pnpm", "store", "prune"], risk="safe", size_is_max=True,
-                note="Shared pnpm package store. Prune removes only packages no project uses, "
-                     "so it frees less than the size shown.", preselect=True)
-    if which("go"):
-        code, out, _ = run(["go", "env", "GOMODCACHE"], timeout=30)
-        mod = out.strip()
-        if code == 0 and os.path.isdir(mod):
-            add(cat="tools", name="Go module cache", path=mod, size=du(mod), action="command",
-                cmd=["go", "clean", "-modcache"], risk="safe",
-                note="Downloaded Go modules. Go downloads them again on the next build.")
-    for name, rel, note in [
-        ("Composer cache", ".composer/cache", "Downloaded Composer packages."),
-        ("Yarn cache", ".yarn/berry/cache", "Downloaded Yarn packages."),
-        ("Gradle caches", ".gradle/caches", "Gradle dependency cache."),
-        ("Maven repository", ".m2/repository", "Maven dependency cache."),
-        ("Cargo registry", ".cargo/registry", "Downloaded Rust crates."),
-        ("Xcode DerivedData", "Library/Developer/Xcode/DerivedData", "Xcode build output."),
-        ("Xcode archives", "Library/Developer/Xcode/Archives", "Old Xcode build archives."),
-        ("iOS device support", "Library/Developer/Xcode/iOS DeviceSupport", "Debug symbols for old iOS versions."),
-        ("WP-CLI cache", ".wp-cli/cache", "Downloaded WordPress core/plugin zips."),
-    ]:
-        p = os.path.join(HOME, rel)
-        if os.path.isdir(p):
-            s = du(p)
-            if s > 1 << 20:
-                add(cat="tools", name=name, path=p, size=s, action="delete", risk="safe", note=note)
-    if which("brew"):
-        code, out, _ = run(["brew", "--cache"], timeout=30)
-        # brew cache already shows under Library/Caches; offer the full cleanup command too.
-        add(cat="tools", name="Homebrew old versions", path=out.strip() or None, size=0,
-            action="command", cmd=["brew", "cleanup", "-s", "--prune=all"], risk="safe",
-            size_unknown=True, note="Removes old versions of Homebrew packages and their downloads.")
-
-    nvm_dir = os.path.join(HOME, ".nvm/versions/node")
-    if os.path.isdir(nvm_dir):
-        default = nvm_default_version()
-        for v in sorted(os.listdir(nvm_dir)):
-            p = os.path.join(nvm_dir, v)
-            is_default = v == default
-            add(cat="tools", name="Node " + v + (" (default)" if is_default else ""), path=p,
-                size=du(p), action=None if is_default else "delete",
-                risk="info" if is_default else "review",
-                note="Your default nvm Node version. Kept." if is_default else
-                "Installed with nvm. Reinstall with `nvm install " + v + "` if a project needs it.")
-
-
-def find_project_artifacts():
-    found = []
-
-    def walk(d, depth):
-        if depth > 7:
+    def inspect(repo):
+        code, out, _ = run(["git", "-C", repo, "worktree", "list", "--porcelain"], timeout=20)
+        if code != 0:
             return
-        try:
-            entries = list(os.scandir(d))
-        except OSError:
+        entries, cur = [], {}
+        for line in out.splitlines() + [""]:
+            if not line:
+                if cur:
+                    entries.append(cur)
+                cur = {}
+            elif " " in line:
+                k, v = line.split(" ", 1)
+                cur[k] = v
+            else:
+                cur[line] = True
+        if len(entries) < 2:
             return
-        names = {e.name for e in entries}
-        for e in entries:
-            if not e.is_dir(follow_symlinks=False):
+        _, head, _ = run(["git", "-C", repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], timeout=10)
+        default = head.strip()
+        if not default:
+            for cand in ("main", "master", "develop"):
+                if run(["git", "-C", repo, "rev-parse", "--verify", "-q", cand], timeout=10)[0] == 0:
+                    default = cand
+                    break
+        for e in entries[1:]:
+            wt = e.get("worktree")
+            if not wt or not os.path.isdir(wt) or wt in found:
                 continue
-            n = e.name
-            if n in ARTIFACT_DIRS:
-                found.append((e.path, ARTIFACT_DIRS[n]))
+            branch = (e.get("branch") or "").replace("refs/heads/", "") or "detached"
+            _, status, _ = run(["git", "-C", wt, "status", "--porcelain"], timeout=60)
+            dirty = len([l for l in status.splitlines() if l.strip()])
+            has_up = run(["git", "-C", wt, "rev-parse", "@{u}"], timeout=10)[0] == 0
+            _, ahead, _ = run(["git", "-C", wt, "rev-list", "--count", "@{u}..HEAD"], timeout=10) if has_up else (0, "", "")
+            unpushed = int(ahead.strip()) if ahead.strip().isdigit() else 0
+            merged = bool(default) and run(["git", "-C", wt, "merge-base", "--is-ancestor", "HEAD", default], timeout=10)[0] == 0
+            _, ct, _ = run(["git", "-C", wt, "log", "-1", "--format=%ct"], timeout=10)
+            last = int(ct.strip()) if ct.strip().isdigit() else None
+            found[wt] = dict(repo=repo, branch=branch, dirty=dirty, has_up=has_up, unpushed=unpushed, merged=merged, last=last)
+
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(inspect, repos))
+    ids = {}
+    for wt, w in found.items():
+        safe = not w["dirty"] and (w["merged"] or (w["has_up"] and not w["unpushed"]))
+        idle = (age_days(w["last"]) or 999) > 14
+        if w["dirty"]:
+            tag, note = "uncommitted", "%d uncommitted change(s). Commit or discard them before removing." % w["dirty"]
+        elif w["merged"]:
+            tag, note = "merged", "Merged into the main branch. Removing deletes the folder; the branch stays in the repo."
+        elif w["has_up"] and not w["unpushed"]:
+            tag, note = "pushed", "Everything is pushed. Removing deletes the folder; the branch stays in the repo."
+        elif w["unpushed"]:
+            tag, note = "unpushed", "%d commit(s) not pushed. They stay on the local branch if you remove the folder." % w["unpushed"]
+        elif w["branch"] == "detached":
+            tag, note = "detached", "Not on a branch. Commits made here that aren't on any branch could be lost if you remove it."
+        else:
+            tag, note = "local only", "The branch has no remote copy. It stays in the local repo if you remove the folder."
+        ids[wt] = it.add("worktrees", os.path.basename(wt), sz(wt), wt, None if w["dirty"] else "command",
+                         1 if (safe and idle) else None, "worktrees-done", note,
+                         cmd=["git", "-C", w["repo"], "worktree", "remove", wt], last_used=w["last"], tag=tag,
+                         sub="%s · %s" % (os.path.basename(w["repo"]), w["branch"]))
+    return ids
+
+
+def d_projects(it, artifacts, wt_ids, stale_days=30):
+    cands = []
+    for p in artifacts:
+        if not in_user_projects(p):
+            continue
+        base = os.path.basename(p)
+        parent = os.path.dirname(p)
+        if base in CONDITIONAL_DIRS:
+            marker, note = CONDITIONAL_DIRS[base]
+            if marker and not os.path.exists(os.path.join(parent, marker)):
                 continue
-            if n in CONDITIONAL_DIRS and CONDITIONAL_DIRS[n][0] in names:
-                found.append((e.path, CONDITIONAL_DIRS[n][1]))
+            if base == ".venv" and not os.path.exists(os.path.join(p, "pyvenv.cfg")):
                 continue
-            if n in SKIP_WALK or n.endswith(".photoslibrary"):
-                continue
-            walk(e.path, depth + 1)
-
-    for root in PROJECT_ROOTS:
-        if os.path.isdir(root):
-            walk(root, 0)
-    return found
-
-
-def scan_projects(add, stale_days):
-    found = find_project_artifacts()
-    total = max(len(found), 1)
-    done = [0]
-
-    def measure(entry):
-        path, note = entry
-        project = os.path.dirname(path)
-        size = du(path)
-        last = project_activity(project)
-        done[0] += 1
-        set_phase("Checking projects (%d/%d)" % (done[0], total))
-        return path, note, project, size, last
-
+        else:
+            note = ARTIFACT_DIRS[base]
+        if SIZES.get(p, 0) < 5 << 20:
+            continue
+        cands.append((p, parent, note))
+    activity = {}
+    parents = sorted({c[1] for c in cands})
     with ThreadPoolExecutor(6) as ex:
-        results = list(ex.map(measure, found))
-    now = time.time()
-    for path, note, project, size, last in results:
-        if size < 1 << 20:
-            continue
-        age = (now - last) / DAY if last else None
-        stale = age is None or age > stale_days
+        for parent, last in zip(parents, ex.map(project_activity, parents)):
+            activity[parent] = last
+    for p, parent, note in cands:
+        last = activity.get(parent)
+        stale = last is None or age_days(last) > stale_days
+        inside = next((i for wt, i in wt_ids.items() if p.startswith(wt + "/")), None)
         extra = ""
-        if os.path.basename(path) == "node_modules" and os.path.isdir(os.path.join(path, ".pnpm")):
-            extra = " pnpm project: files are shared with the pnpm store, so less space may be freed."
-        add(cat="projects", name=os.path.relpath(project, HOME) + "/" + os.path.basename(path),
-            path=path, size=size, action="delete", risk="rebuild", note=note + extra,
-            last_used=last, stale=stale, preselect=stale, project=project)
+        if os.path.basename(p) == "node_modules" and os.path.isdir(os.path.join(p, ".pnpm")):
+            extra = " pnpm project: the size shown is what deleting it really frees (shared packages stay in the pnpm store)."
+        it.add("projects", os.path.relpath(parent, HOME) + "/" + os.path.basename(p), SIZES[p], p, "delete",
+               1 if (stale and not inside and SIZES[p] >= 20 << 20) else None, "stale-deps", note + extra,
+               last_used=last, tag="idle" if stale else "active", inside=inside)
 
 
-def scan_worktrees(add):
-    seen = set()
-    for root in PROJECT_ROOTS:
+def app_info(app):
+    try:
+        with open(os.path.join(app, "Contents/Info.plist"), "rb") as f:
+            pl = plistlib.load(f)
+        return pl.get("CFBundleIdentifier") or "", pl.get("CFBundleName") or pl.get("CFBundleDisplayName") or ""
+    except Exception:  # noqa: BLE001
+        return "", ""
+
+
+def spotlight_last_used(app):
+    code, out, _ = run(["mdls", "-raw", "-name", "kMDItemLastUsedDate", app], timeout=10)
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)", out or "")
+    if not m:
+        return None
+    import calendar
+    return calendar.timegm(tuple(int(x) for x in m.groups()) + (0, 0, 0))
+
+
+def d_apps(it):
+    apps = []
+    for root in ("/Applications", os.path.join(HOME, "Applications"), "/Applications/Utilities"):
+        if os.path.isdir(root):
+            for n in os.listdir(root):
+                if n.endswith(".app"):
+                    apps.append(os.path.join(root, n))
+    claimed = set()
+    orb = os.path.isdir("/Applications/OrbStack.app")
+
+    def inspect(app):
+        bid, bname = app_info(app)
+        if bid.startswith("com.apple."):
+            return None
+        name = os.path.basename(app)[:-4]
+        parts = [{"label": "App", "path": app, "size": sz(app)}]
+        cands = []
+        for nm in {name, bname, bid} - {""}:
+            cands += [os.path.join(SUPPORT, nm), os.path.join(CACHES, nm), os.path.join(LIB, "Logs", nm)]
+        if bid:
+            cands += [os.path.join(LIB, "Containers", bid), os.path.join(LIB, "HTTPStorages", bid),
+                      os.path.join(LIB, "WebKit", bid), os.path.join(LIB, "Saved Application State", bid + ".savedState")]
+            gc = os.path.join(LIB, "Group Containers")
+            key = ".".join(bid.split(".")[:2]).lower()
+            if os.path.isdir(gc) and len(key) > 5:
+                cands += [os.path.join(gc, g) for g in os.listdir(gc) if key in g.lower()]
+        last = spotlight_last_used(app) or 0
+        seen = set()
+        for c in cands:
+            if c in seen or not os.path.isdir(c):
+                continue
+            seen.add(c)
+            s = sz(c)
+            try:
+                last = max(last, os.lstat(c).st_mtime)
+            except OSError:
+                pass
+            if s > 1 << 20:
+                parts.append({"label": c.replace(LIB + "/", "Library/"), "path": c, "size": s})
+        return app, name, bid, parts, last or None, seen
+
+    with ThreadPoolExecutor(8) as ex:
+        results = [r for r in ex.map(inspect, apps) if r]
+    for app, name, bid, parts, last, seen in results:
+        claimed |= seen
+        total = sum(p["size"] for p in parts)
+        if total < 100 << 20:
+            continue
+        unused = (age_days(last) or 0) > 180
+        tier, note = None, "App %s + data %s." % (human(parts[0]["size"]), human(total - parts[0]["size"]))
+        if name == "Docker" and orb:
+            tier, note = 1, note + " You use OrbStack, which replaces Docker Desktop."
+        elif unused and total >= 300 << 20:
+            tier, note = 2, note + " Not opened for 6+ months."
+        it.add("apps", name, total, app, "trash_parts", tier, "unused-apps", note + " Removing moves the app and its data to the Trash.",
+               parts=parts, last_used=last, tag="idle" if unused else None)
+    installed = {r[2] for r in results if r[2]} | {app_info(a)[0] for a in apps}
+    cont = os.path.join(LIB, "Containers")
+    if os.path.isdir(cont):
+        for n in os.listdir(cont):
+            p = os.path.join(cont, n)
+            if p in claimed or n.startswith("com.apple.") or n in installed or "." not in n:
+                continue
+            if any(n.startswith(b) for b in installed if b):
+                continue
+            s = sz(p)
+            if s > 50 << 20:
+                it.add("apps", "Leftover: " + n, s, p, "trash", 2, "app-leftovers",
+                       "No installed app matches this container. Goes to the Trash.", last_used=newest_mtime(p, 100))
+    for root in (SUPPORT, os.path.join(LIB, "Group Containers")):
         if not os.path.isdir(root):
             continue
-        for dirpath, dirs, files in os.walk(root):
-            depth = dirpath[len(root):].count(os.sep)
-            dirs[:] = [d for d in dirs if d not in ARTIFACT_DIRS and d not in SKIP_WALK
-                       and d not in ("vendor", "wp-content")]
-            if depth > 4:
-                dirs[:] = []
-            if ".git" in files:
-                gitfile = os.path.join(dirpath, ".git")
-                try:
-                    head = open(gitfile).read(300)
-                except OSError:
-                    continue
-                if "/worktrees/" not in head or dirpath in seen:
-                    continue
-                seen.add(dirpath)
-                m = re.search(r"gitdir:\s*(.+?)/\.git/worktrees/", head)
-                main_repo = m.group(1) if m else dirpath
-                dirs[:] = []
-                _, branch, _ = run(["git", "-C", dirpath, "branch", "--show-current"], timeout=20)
-                _, status, _ = run(["git", "-C", dirpath, "status", "--porcelain"], timeout=60)
-                _, unpushed, _ = run(["git", "-C", dirpath, "log", "--oneline", "@{u}.."], timeout=20)
-                code_up, _, _ = run(["git", "-C", dirpath, "rev-parse", "@{u}"], timeout=20)
-                _, ct, _ = run(["git", "-C", dirpath, "log", "-1", "--format=%ct"], timeout=20)
-                dirty = bool(status.strip())
-                ahead = bool(unpushed.strip()) or code_up != 0
-                problems = []
-                if dirty:
-                    problems.append("has uncommitted changes")
-                if ahead:
-                    problems.append("has commits not pushed" if code_up == 0 else "branch has no upstream")
-                last = int(ct.strip()) if ct.strip().isdigit() else None
-                add(cat="worktrees", name=os.path.relpath(dirpath, HOME) + "  [" + (branch.strip() or "detached") + "]",
-                    path=dirpath, size=du(dirpath),
-                    action=None if dirty else "command",
-                    cmd=["git", "-C", main_repo, "worktree", "remove", dirpath],
-                    risk="info" if dirty else "review", last_used=last,
-                    note=("Can't remove: " + ", ".join(problems) + ".") if dirty else
-                    ("Git worktree. Removing deletes the folder; the branch stays in the main repo."
-                     + (" Warning: " + ", ".join(problems) + "." if problems else "")))
-
-
-def scan_docker(add):
-    if not which("docker"):
-        return
-    code, out, _ = run(["docker", "system", "df", "-v", "--format", "json"], timeout=120)
-    if code != 0:
-        return
-    try:
-        d = json.loads(out)
-    except ValueError:
-        return
-    cache = sum(parse_docker_size(b.get("Size")) for b in d.get("BuildCache") or []
-                if b.get("InUse") != "true")
-    if cache:
-        add(cat="docker", name="Build cache (unused)", path=None, size=cache, action="command",
-            cmd=["docker", "builder", "prune", "-af"], risk="safe", preselect=True,
-            note="Layers cached from docker build. Builds will be slower the first time.")
-    dangling = [i for i in d.get("Images") or [] if i.get("Containers") == "0"]
-    if dangling:
-        size = sum(parse_docker_size(i.get("UniqueSize")) for i in dangling)
-        names = ", ".join(sorted({(i.get("Repository") or "<none>") for i in dangling})[:8])
-        add(cat="docker", name="Images not used by any container (%d)" % len(dangling), path=None,
-            size=size, action="command", cmd=["docker", "image", "prune", "-af"], risk="rebuild",
-            note="Will be pulled or built again when needed: " + names)
-    stopped = [c for c in d.get("Containers") or [] if c.get("State") != "running"]
-    if stopped:
-        add(cat="docker", name="Stopped containers (%d)" % len(stopped), path=None,
-            size=sum(parse_docker_size(c.get("Size")) for c in stopped), action="command",
-            cmd=["docker", "container", "prune", "-f"], risk="review",
-            note=", ".join(c.get("Names", "") for c in stopped[:8]))
-    for v in d.get("Volumes") or []:
-        if v.get("Links") != "0":
-            continue
-        labels = v.get("Labels") or ""
-        anon = "com.docker.volume.anonymous" in labels
-        proj = re.search(r"com.docker.compose.project=([^,]+)", labels)
-        name = v.get("Name", "")
-        note = "Unused volume" + (" from compose project " + proj.group(1) if proj else "")
-        if re.search(r"db|mysql|mariadb|postgres|mongo|redis", name, re.I):
-            note += ". Looks like database data: check before removing."
-        add(cat="docker", name=(name[:12] + "… (anonymous)") if anon else name, path=None,
-            size=parse_docker_size(v.get("Size")), action="command",
-            cmd=["docker", "volume", "rm", name], risk="safe" if anon else "review",
-            note=note + ".", preselect=False)
+        for n in os.listdir(root):
+            p = os.path.join(root, n)
+            if p in claimed or n in ("Clearwave", "MobileSync"):
+                continue
+            s = sz(p)
+            if s > 300 << 20:
+                it.add("apps", "Data: " + n, s, p, None, None, None,
+                       "App data that isn't matched to an installed app. Open it in Finder to check what it is.",
+                       last_used=newest_mtime(p, 100), tag="view only")
+    photos = os.path.join(HOME, "Pictures")
+    if os.path.isdir(photos):
+        for n in os.listdir(photos):
+            if n.endswith(".photoslibrary"):
+                p = os.path.join(photos, n)
+                it.add("apps", "Photos library", sz(p), p, None, None, None,
+                       "To shrink it, turn on Photos > Settings > iCloud > Optimize Mac Storage.", tag="view only")
 
 
 VIDEO = {".mkv", ".mp4", ".mov", ".avi", ".m4v", ".webm"}
@@ -432,150 +1069,203 @@ ARCHIVES = {".zip", ".tar", ".gz", ".tgz", ".rar", ".7z", ".xz", ".bz2"}
 INSTALLERS = {".dmg", ".pkg", ".iso"}
 
 
-def scan_big_files(add):
-    skip_dirs = {"Library", ".Trash", "node_modules", ".git", ".nvm", ".npm", ".cache", "go",
-                 ".orbstack", ".docker", "vendor"}
-    downloads = os.path.join(HOME, "Downloads")
-    for root, dirs, files in os.walk(HOME):
-        dirs[:] = [d for d in dirs if d not in skip_dirs and not d.endswith(
-            (".photoslibrary", ".app", ".fcpbundle", ".imovielibrary", ".logicx"))]
-        for f in files:
-            p = os.path.join(root, f)
-            try:
-                st = os.lstat(p)
-            except OSError:
-                continue
-            ext = os.path.splitext(f)[1].lower()
-            if f.endswith(".sql.gz"):
-                ext = ".sql"
-            limit = INSTALLER_MB if ext in INSTALLERS and p.startswith(downloads) else BIG_FILE_MB
-            if st.st_size < limit << 20:
-                continue
-            kind = ("Video" if ext in VIDEO else "Database dump" if ext in DUMPS
-                    else "Installer" if ext in INSTALLERS else "Archive" if ext in ARCHIVES else "File")
-            add(cat="files", name=f, path=p, size=st.st_blocks * 512, action="trash",
-                risk="review", last_used=max(st.st_atime, st.st_mtime), kind=kind,
-                note=kind + ". Moved to the Trash, so you can still restore it.")
-
-
-KNOWN_APP_DATA = {
-    "Claude": "Claude desktop app data. vm_bundles holds the VM image for Claude's sandbox.",
-    "HUAQ24HBR6.dev.orbstack": "OrbStack's Docker disk. Shrink it from the Docker section.",
-    "Google": "Chrome profiles and data.",
-    "Slack": "Slack cache and downloads. Clear from Slack: Help > Troubleshooting > Clear cache.",
-    "group.net.whatsapp.WhatsApp.shared": "WhatsApp media. Manage in WhatsApp: Settings > Storage.",
-    "Photos": "Photos library.",
-}
-
-
-def scan_app_data(add):
-    paths = []
-    for rel in ("Library/Application Support", "Library/Group Containers", "Library/Containers"):
-        r = os.path.join(HOME, rel)
-        if os.path.isdir(r):
-            paths += [os.path.join(r, n) for n in os.listdir(r)]
-    with ThreadPoolExecutor(8) as ex:
-        sizes = list(ex.map(du, paths))
-    for p, s in zip(paths, sizes):
-        if s < 500 << 20:
-            continue
-        name = os.path.basename(p)
-        add(cat="apps", name=os.path.relpath(p, HOME), path=p, size=s, action=None, risk="info",
-            note=KNOWN_APP_DATA.get(name, "App data. Clean it from inside the app, or uninstall the app."))
-    photos = os.path.join(HOME, "Pictures")
-    if os.path.isdir(photos):
-        for n in os.listdir(photos):
-            if n.endswith(".photoslibrary") or n == "Photos":
-                p = os.path.join(photos, n)
-                add(cat="apps", name="Pictures/" + n, path=p, size=du(p), action=None, risk="info",
-                    note="Photos library. To save space: Photos > Settings > iCloud > Optimize Mac Storage.")
-
-
-CATEGORIES = [
-    ("caches", "App & system caches", "Rebuilt automatically when apps need them.", scan_caches),
-    ("tools", "Developer tool caches", "Package caches, toolchains and old Node versions.", scan_tool_caches),
-    ("projects", "Project dependencies & builds",
-     "node_modules, vendor and build output. Projects not touched recently are pre-selected.", None),
-    ("docker", "Docker (OrbStack)", "Build cache, unused images and volumes.", scan_docker),
-    ("worktrees", "Git worktrees", "Extra checkouts. Worktrees with uncommitted changes can't be removed.", scan_worktrees),
-    ("files", "Large files", "Videos, database dumps, archives and installers. They go to the Trash.", scan_big_files),
-    ("apps", "App data (view only)", "Large app folders. Clean these from inside each app.", scan_app_data),
-]
-
-
-def do_scan(stale_days):
-    items = {}
-    lock = threading.Lock()
-    counter = [0]
-
-    def add(**kw):
-        with lock:
-            counter[0] += 1
-            kw["id"] = "i%d" % counter[0]
-            kw.setdefault("cmd", None)
-            kw.setdefault("last_used", None)
-            kw.setdefault("stale", False)
-            kw.setdefault("preselect", False)
-            items[kw["id"]] = kw
-
+def find_big_files():
+    """Runs alongside the main walk: every file over 20 MB outside Library and dependency folders."""
+    cmd = ["find", HOME, "-xdev", "(", "-name", "Library", "-o", "-name", "node_modules", "-o", "-name", ".git",
+           "-o", "-name", ".Trash", "-o", "-name", "*.photoslibrary", "-o", "-name", "*.app", "-o", "-name", ".nvm",
+           "-o", "-name", ".orbstack", "-o", "-name", "vendor", ")", "-prune", "-o", "-type", "f", "-size", "+40960", "-print0"]
     try:
-        with state_lock:
-            state.update(scanning=True, error=None, progress=0.0)
-        set_phase("Measuring disk", 0.02)
-        with state_lock:
-            state["disk"] = disk_info()
-        steps = len(CATEGORIES) + 1
-        for i, (key, title, _desc, fn) in enumerate(CATEGORIES):
-            set_phase("Scanning " + title.lower(), (i + 0.5) / steps)
-            if key == "projects":
-                scan_projects(add, stale_days)
-            else:
-                fn(add)
-        set_phase("Measuring home folders", (steps - 0.5) / steps)
-        overview = scan_overview()
-        with state_lock:
-            state["items"] = items
-            state["overview"] = overview
-            state["disk"] = disk_info()
-            state["scanned_at"] = time.time()
-            state["stale_days"] = stale_days
+        p = subprocess.run(cmd, capture_output=True, timeout=900)
+        return [x.decode("utf-8", "replace") for x in p.stdout.split(b"\0") if x]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def d_files(it, paths):
+    downloads = os.path.join(HOME, "Downloads")
+    for p in paths:
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        f = os.path.basename(p)
+        ext = os.path.splitext(f)[1].lower()
+        if f.endswith(".sql.gz"):
+            ext = ".sql"
+        size = st.st_blocks * 512
+        installer = ext in INSTALLERS
+        if size < (20 << 20 if installer and p.startswith(downloads) else 300 << 20):
+            continue
+        if not in_user_projects(p) and not p.startswith(os.path.join(HOME, "Movies")):
+            continue
+        last = max(st.st_atime, st.st_mtime)
+        age = age_days(last)
+        if ext in VIDEO:
+            kind, tier, bundle = "Video", 2, "videos"
+        elif ext in DUMPS:
+            kind, tier, bundle = "Database dump", (1 if age > 60 else None), "old-dumps"
+        elif installer:
+            kind, tier, bundle = "Installer", (1 if age > 14 else None), "old-installers"
+        elif ext in ARCHIVES:
+            kind, tier, bundle = "Archive", (2 if age > 90 else None), "old-archives"
+        else:
+            kind, tier, bundle = "File", None, None
+        it.add("files", f, size, p, "trash", tier, bundle, kind + ". Goes to the Trash, so you can still restore it.",
+               last_used=last, tag=kind.lower())
+
+
+def human(b):
+    b = float(b)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if b < 1000 or u == "TB":
+            return ("%.1f %s" if u in ("GB", "TB") else "%.0f %s") % (b, u)
+        b /= 1000
+
+
+# ---------------------------------------------------------------- scan
+
+def do_scan():
+    global ROOTS
+    t0 = NOW()
+    it = Items()
+    try:
+        with lock:
+            S.update(scanning=True, error=None, pct=0.0, bytes=0, path="", phase="Walking the disk",
+                     chips={g[0]: {"status": "pending", "size": 0} for g in GROUPS}, fda=has_full_disk_access())
+        expected = None
+        try:
+            expected = json.load(open(os.path.join(DATA_DIR, "meta.json"))).get("walked")
+        except (OSError, ValueError):
+            expected = disk_info()["used"] * 0.8
+        store = pnpm_store()
+        with ThreadPoolExecutor(2) as side:
+            big = side.submit(find_big_files)
+            roots, sizes, git_dirs, artifacts = walk_disk(store, expected)
+            SIZES.clear()
+            SIZES.update(sizes)
+            ROOTS = roots
+            build_children()
+            set_scan(phase="Looking at what was found", pct=0.9)
+            wt_ids = {}
+
+            def group_size(g):
+                return sum(i["size"] for i in it.d.values() if i["group"] == g and not i.get("inside"))
+
+            def stage(group, fn, *a):
+                chip(group, "running")
+                try:
+                    r = fn(it, *a)
+                except Exception as e:  # noqa: BLE001
+                    sys.stderr.write("detector %s failed: %r\n" % (group, e))
+                    r = None
+                chip(group, "done", group_size(group))
+                with lock:
+                    S["pct"] = min(0.99, S["pct"] + 0.01)
+                return r
+
+            with ThreadPoolExecutor(5) as ex:
+                futs = [ex.submit(stage, "system", d_system), ex.submit(stage, "packages", d_packages, store),
+                        ex.submit(stage, "editors", d_editors), ex.submit(stage, "ai", lambda i: (d_ai(i), d_agents(i))),
+                        ex.submit(stage, "databases", d_databases), ex.submit(stage, "containers", d_containers),
+                        ex.submit(stage, "apps", d_apps)]
+                wt_ids = stage("worktrees", d_worktrees, git_dirs) or {}
+                stage("projects", d_projects, artifacts, wt_ids)
+                stage("files", d_files, big.result())
+                for f in futs:
+                    f.result()
+        walked = sum(SIZES.get(r, 0) for r in roots)
+        os.makedirs(DATA_DIR, exist_ok=True)
+        json.dump({"walked": walked}, open(os.path.join(DATA_DIR, "meta.json"), "w"))
+        with lock:
+            S["items"] = it.d
+            S["rev"] += 1
+            S["scanned_at"] = NOW()
+            S["disk"] = disk_info()
+            S["scan_secs"] = round(NOW() - t0, 1)
     except Exception as e:  # noqa: BLE001
-        with state_lock:
-            state["error"] = repr(e)
+        import traceback
+        traceback.print_exc()
+        with lock:
+            S["error"] = repr(e)
     finally:
-        with state_lock:
-            state.update(scanning=False, phase="", progress=1.0)
+        with lock:
+            S.update(scanning=False, phase="", pct=1.0)
 
 
-def start_scan(stale_days=30):
-    with state_lock:
-        if state["scanning"] or state["cleaning"]:
+def start_scan():
+    with lock:
+        if S["scanning"] or S["cleaning"]:
             return False
-        state["scanning"] = True
-    threading.Thread(target=do_scan, args=(stale_days,), daemon=True).start()
+        S["scanning"] = True
+    threading.Thread(target=do_scan, daemon=True).start()
     return True
+
+
+# ---------------------------------------------------------------- explore
+
+def explore(path):
+    if path == "/":
+        d = disk_info()
+        known = 0
+        out = []
+        labels = {HOME: "Home", "/Applications": "Applications", "/opt/homebrew": "Homebrew", "/usr/local": "/usr/local"}
+        for r in ROOTS:
+            s = SIZES.get(r, 0)
+            if not s:
+                continue
+            known += s
+            out.append({"name": labels.get(r, "Temporary files" if TEMP and TEMP.startswith(r) else r), "path": r,
+                        "size": s, "kind": "dir"})
+        out.append({"name": "macOS and system data", "path": None, "size": max(d["used"] - known, 0), "kind": "system"})
+        out.append({"name": "Free", "path": None, "size": d["free"], "kind": "free"})
+        return {"path": "/", "name": "Macintosh HD", "size": d["total"], "children": out}
+    if not any(path == r or path.startswith(r + "/") for r in ROOTS):
+        return {"error": "outside scanned folders"}
+    kids = CHILDREN.get(path)
+    if kids is None:
+        code, out, _ = run(["du", "-k", "-d", "1", path], timeout=300)
+        kids = []
+        for line in out.splitlines():
+            try:
+                kb, p = line.split("\t", 1)
+            except ValueError:
+                continue
+            SIZES.setdefault(p, int(kb) * 1024)
+            if p != path:
+                kids.append(p)
+        CHILDREN[path] = kids
+    total = SIZES.get(path, 0)
+    children = [{"name": os.path.basename(k), "path": k, "size": SIZES.get(k, 0), "kind": "dir"} for k in kids]
+    children = [c for c in children if c["size"] > 0]
+    files = total - sum(c["size"] for c in children)
+    if files > total * 0.005:
+        children.append({"name": "Files in this folder", "path": path, "size": files, "kind": "files"})
+    children.sort(key=lambda c: -c["size"])
+    name = "Home" if path == HOME else os.path.basename(path)
+    return {"path": path, "name": name, "size": total, "children": children}
 
 
 # ---------------------------------------------------------------- cleaning
 
-PROTECTED = {HOME, os.path.join(HOME, "Library"), os.path.join(HOME, "Sites"),
-             os.path.join(HOME, "Documents"), os.path.join(HOME, "Desktop"),
-             os.path.join(HOME, "Downloads"), os.path.join(HOME, "Pictures"),
-             os.path.join(HOME, "Movies"), os.path.join(HOME, "Library/Caches")}
+PROTECTED = {HOME, LIB, CACHES, SUPPORT, "/Applications", "/opt/homebrew"} | {
+    os.path.join(HOME, d) for d in ("Sites", "Documents", "Desktop", "Downloads", "Pictures", "Movies", "Music")}
 
 
 def safe_path(p):
-    if not p:
+    if not p or not os.path.lexists(p):
         return False
     real = os.path.realpath(p)
-    return real.startswith(HOME + os.sep) and real not in PROTECTED and os.path.lexists(p)
+    if real in PROTECTED:
+        return False
+    ok_roots = [HOME + "/", "/Applications/"] + ([os.path.dirname(TEMP) + "/"] if TEMP else [])
+    return any(real.startswith(r) for r in ok_roots)
 
 
 def remove_tree(p):
     def onerror(func, path, _exc):
         try:
-            os.chmod(path, 0o700)
             os.chmod(os.path.dirname(path), 0o700)
+            os.chmod(path, 0o700)
             func(path)
         except OSError:
             pass
@@ -587,7 +1277,7 @@ def remove_tree(p):
 
 def trash(p):
     dest_dir = os.path.join(HOME, ".Trash")
-    base = os.path.basename(p)
+    base = os.path.basename(p.rstrip("/"))
     dest = os.path.join(dest_dir, base)
     n = 1
     while os.path.lexists(dest):
@@ -597,58 +1287,113 @@ def trash(p):
     shutil.move(p, dest)
 
 
+def clean_one(item):
+    a = item["action"]
+    if a == "command":
+        code, out, err = run(item["cmd"], timeout=1800)
+        return code == 0, "Done" if code == 0 else (err or out).strip()[-300:]
+    if a in ("delete_parts", "trash_parts"):
+        failed = 0
+        for part in item.get("parts") or []:
+            if not safe_path(part["path"]):
+                continue
+            try:
+                (trash if a == "trash_parts" else remove_tree)(part["path"])
+            except Exception:  # noqa: BLE001
+                failed += 1
+        return failed == 0, "Done" if not failed else "%d part(s) could not be removed" % failed
+    if a == "delete_old":
+        cutoff = NOW() - item.get("days", 30) * DAY
+        n = 0
+        for root, _d, files in os.walk(item["path"]):
+            for f in files:
+                fp = os.path.join(root, f)
+                try:
+                    if os.lstat(fp).st_mtime < cutoff:
+                        os.remove(fp)
+                        n += 1
+                except OSError:
+                    pass
+        return True, "Removed %d files" % n
+    if a == "empty_trash":
+        t = os.path.join(HOME, ".Trash")
+        for n in os.listdir(t):
+            try:
+                remove_tree(os.path.join(t, n))
+            except Exception:  # noqa: BLE001
+                pass
+        return True, "Emptied"
+    if not safe_path(item["path"]):
+        return False, "Skipped: protected or missing path"
+    if a == "delete":
+        remove_tree(item["path"])
+        gone = not os.path.lexists(item["path"])
+        return gone, "Deleted" if gone else "Partly deleted (some files were locked)"
+    if a == "trash":
+        trash(item["path"])
+        return True, "Moved to Trash"
+    return False, "Nothing to do"
+
+
 def do_clean(ids):
-    log = []
-    with state_lock:
-        items = dict(state["items"])
-        state["clean_log"] = log
+    with lock:
+        items = [S["items"][i] for i in ids if i in S["items"] and S["items"][i].get("action")]
+        S["clean"] = {"log": [], "total": len(items), "freed": 0, "done": False, "current": ""}
     before = disk_info()["free"]
-    for n, i in enumerate(ids):
-        it = items.get(i)
-        if not it or not it.get("action"):
-            continue
-        set_phase("Cleaning %d/%d: %s" % (n + 1, len(ids), it["name"]), n / max(len(ids), 1))
-        entry = {"id": i, "name": it["name"], "ok": False, "msg": ""}
+    names = []
+    for item in items:
+        with lock:
+            S["clean"]["current"] = item["name"]
         try:
-            if it["action"] == "command":
-                code, out, err = run(it["cmd"], timeout=1800)
-                entry["ok"] = code == 0
-                entry["msg"] = (err or out).strip()[-400:] if code else "Done"
-            elif not safe_path(it["path"]):
-                entry["msg"] = "Skipped: path is outside your home folder or protected."
-            elif it["action"] == "delete":
-                remove_tree(it["path"])
-                entry["ok"] = not os.path.lexists(it["path"])
-                entry["msg"] = "Deleted" if entry["ok"] else "Partly deleted (some files were locked)"
-            elif it["action"] == "trash":
-                trash(it["path"])
-                entry["ok"] = True
-                entry["msg"] = "Moved to Trash"
+            ok, msg = clean_one(item)
         except Exception as e:  # noqa: BLE001
-            entry["msg"] = str(e)[:400]
-        if entry["ok"]:
-            with state_lock:
-                state["items"].pop(i, None)
-        with state_lock:
-            log.append(entry)
+            ok, msg = False, str(e)[:300]
+        free = disk_info()["free"]
+        with lock:
+            S["clean"]["log"].append({"id": item["id"], "name": item["name"], "ok": ok, "msg": msg, "size": item["size"]})
+            S["clean"]["freed"] = max(free - before, 0)
+            if ok:
+                S["items"].pop(item["id"], None)
+                for other in list(S["items"].values()):
+                    if other.get("inside") == item["id"]:
+                        S["items"].pop(other["id"], None)
+                names.append(item["name"])
     after = disk_info()
-    with state_lock:
-        state["disk"] = after
-        state["last_freed"] = after["free"] - before
-        state["cleaning"] = False
-        state["phase"] = ""
-        state["progress"] = 1.0
+    freed = max(after["free"] - before, 0)
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        hp = os.path.join(DATA_DIR, "history.json")
+        hist = json.load(open(hp)) if os.path.exists(hp) else []
+        hist.append({"at": NOW(), "freed": freed, "items": names})
+        json.dump(hist[-200:], open(hp, "w"))
+    except Exception:  # noqa: BLE001
+        pass
+    with lock:
+        S["disk"] = after
+        S["clean"]["freed"] = freed
+        S["clean"]["done"] = True
+        S["cleaning"] = False
+        S["rev"] += 1
+
+
+def history():
+    try:
+        return json.load(open(os.path.join(DATA_DIR, "history.json")))
+    except (OSError, ValueError):
+        return []
 
 
 # ---------------------------------------------------------------- http
+
+MIME = {".html": "text/html; charset=utf-8", ".svg": "image/svg+xml", ".js": "text/javascript", ".css": "text/css"}
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def _host_ok(self):
-        host = (self.headers.get("Host") or "").split(":")[0]
-        return host in ("127.0.0.1", "localhost")
+        return (self.headers.get("Host") or "").split(":")[0] in ("127.0.0.1", "localhost")
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -657,86 +1402,99 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except OSError:
+            pass
 
     def _authed(self):
         return self._host_ok() and self.headers.get("X-Token") == TOKEN
 
     def do_GET(self):
-        global last_ping
         if not self._host_ok():
             return self._send(403, {"error": "bad host"})
-        if self.path in ("/", "/index.html"):
-            html = open(os.path.join(HERE, "index.html"), encoding="utf-8").read()
-            return self._send(200, html.replace("__TOKEN__", TOKEN).encode(), "text/html; charset=utf-8")
-        if self.path == "/logo.svg":
-            return self._send(200, open(os.path.join(HERE, "logo.svg"), "rb").read(), "image/svg+xml")
-        if self.path == "/api/ping":
-            last_ping = time.time()
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        if u.path in ("/", "/index.html"):
+            html = open(os.path.join(WEB, "index.html"), encoding="utf-8").read()
+            return self._send(200, html.replace("__TOKEN__", TOKEN).encode(), MIME[".html"])
+        if u.path == "/logo.svg":
+            return self._send(200, open(os.path.join(WEB, "logo.svg"), "rb").read(), MIME[".svg"])
+        if u.path == "/api/ping":
             return self._send(200, {"ok": True, "app": "clearwave"})
         if not self._authed():
             return self._send(403, {"error": "forbidden"})
-        if self.path == "/api/state":
-            last_ping = time.time()
-            with state_lock:
-                s = {k: state.get(k) for k in ("scanning", "cleaning", "phase", "progress",
-                                               "scanned_at", "overview", "disk", "error",
-                                               "clean_log", "last_freed", "stale_days")}
-                s["items"] = list(state["items"].values())
-            s["categories"] = [{"key": k, "title": t, "desc": d} for k, t, d, _ in CATEGORIES]
-            s["home"] = HOME
-            return self._send(200, s)
+        if u.path == "/api/state":
+            have = int((q.get("rev") or ["-1"])[0])
+            with lock:
+                out = {k: S[k] for k in ("scanning", "cleaning", "phase", "path", "pct", "bytes", "chips", "rev",
+                                         "scanned_at", "disk", "error", "clean", "fda", "scan_secs")}
+                if have != S["rev"]:
+                    out["items"] = list(S["items"].values())
+            if "items" in out:
+                out["groups"] = [{"key": k, "title": t, "desc": d} for k, t, d in GROUPS]
+                out["bundles"] = {k: {"title": v[0], "why": v[1], "mark": v[2]} for k, v in BUNDLES.items()}
+                out["home"] = HOME
+            return self._send(200, out)
+        if u.path == "/api/explore":
+            return self._send(200, explore((q.get("path") or ["/"])[0]))
+        if u.path == "/api/history":
+            return self._send(200, history())
         return self._send(404, {"error": "not found"})
 
     def do_POST(self):
         if not self._authed():
             return self._send(403, {"error": "forbidden"})
-        length = int(self.headers.get("Content-Length") or 0)
         try:
-            body = json.loads(self.rfile.read(length) or b"{}")
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except ValueError:
             body = {}
         if self.path == "/api/scan":
-            return self._send(200, {"started": start_scan(int(body.get("stale_days") or 30))})
+            return self._send(200, {"started": start_scan()})
         if self.path == "/api/clean":
             ids = [i for i in body.get("ids") or [] if isinstance(i, str)]
-            with state_lock:
-                if state["scanning"] or state["cleaning"]:
+            with lock:
+                if S["scanning"] or S["cleaning"]:
                     return self._send(409, {"error": "busy"})
-                state["cleaning"] = True
+                S["cleaning"] = True
             threading.Thread(target=do_clean, args=(ids,), daemon=True).start()
             return self._send(200, {"started": True})
         if self.path == "/api/reveal":
-            with state_lock:
-                it = state["items"].get(body.get("id"))
-            if it and it.get("path") and os.path.lexists(it["path"]):
-                subprocess.Popen(["open", "-R", it["path"]])
+            p = body.get("path")
+            with lock:
+                item = S["items"].get(body.get("id"))
+            if item:
+                p = p if p and any(p == x["path"] for x in item.get("parts") or []) else item.get("path")
+            elif not (p and (p in SIZES or os.path.dirname(p) in SIZES)):
+                p = None
+            if p and os.path.lexists(p):
+                subprocess.Popen(["open", "-R", p])
                 return self._send(200, {"ok": True})
             return self._send(404, {"error": "not found"})
-        if self.path == "/api/quit":
-            self._send(200, {"ok": True})
-            threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
-            return None
+        if self.path == "/api/open-privacy":
+            subprocess.Popen(["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"])
+            return self._send(200, {"ok": True})
         return self._send(404, {"error": "not found"})
 
 
-def watchdog():
-    """Exit when the window has been closed for a while, so nothing lingers."""
+def parent_watch():
+    """Exit when the app that started us goes away."""
+    parent = os.getppid()
     while True:
-        time.sleep(60)
-        with state_lock:
-            busy = state["scanning"] or state["cleaning"]
-        if not busy and time.time() - last_ping > 15 * 60:
+        time.sleep(2)
+        if os.getppid() != parent:
             os._exit(0)
 
 
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    threading.Thread(target=watchdog, daemon=True).start()
+    port = int(os.environ.get("CLEARWAVE_PORT", "0"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    if os.environ.get("CLEARWAVE_CHILD"):
+        threading.Thread(target=parent_watch, daemon=True).start()
+    print("CLEARWAVE %d" % server.server_address[1], flush=True)
     start_scan()
-    print("Clearwave running at http://127.0.0.1:%d" % PORT, flush=True)
     server.serve_forever()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

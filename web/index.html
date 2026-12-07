@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Clearwave</title>
+<link rel="icon" href="/logo.svg">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #0D1117; --side: #0B0F14; --panel: #111720; --raise: #18202B; --line: #1F2733; --line2: #2A3442;
+    --ink: #E6EDF3; --ink2: #C9D4DF; --muted: #9AA7B5; --dim: #6B7889;
+    --mint: #7CE7C0; --mint-bg: #101C18; --mint-line: #2C5A49; --blue: #5B8CFF;
+    --amber: #F2C879; --amber-bg: #2A2110; --coral: #FF9D7A; --coral-bg: #2B1810;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 400 13.5px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+         -webkit-font-smoothing: antialiased; overflow: hidden; user-select: none; cursor: default; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .mono { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .muted { color: var(--muted); }
+  .app { display: flex; height: 100%; }
+  nav { width: 228px; flex: none; background: var(--side); border-right: 1px solid var(--line); padding: 10px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+  .brand { display: flex; align-items: center; gap: 9px; padding: 6px 10px 12px; font-weight: 500; font-size: 14px; }
+  .nav-btn { height: 36px; border-radius: 8px; padding: 0 10px; display: flex; align-items: center; gap: 9px; color: var(--ink2); }
+  .nav-btn:hover { background: #121922; }
+  .nav-btn.on { background: var(--raise); color: var(--ink); }
+  .nav-btn .dot { width: 8px; height: 8px; border-radius: 2px; }
+  .nav-btn .meta { margin-left: auto; font-size: 12px; color: var(--muted); }
+  .nav-label { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); padding: 14px 10px 5px; }
+  .disk-mini { margin-top: auto; padding: 12px 10px 8px; font-size: 12px; color: var(--muted); }
+  .bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--raise); margin: 7px 0; }
+  .ghost { height: 36px; border-radius: 8px; border: 1px solid var(--line2); text-align: center; color: var(--ink2); padding: 0 14px; }
+  .ghost:hover { border-color: var(--dim); }
+  .primary { height: 44px; border-radius: 10px; background: var(--mint); color: #0D1117; font-weight: 500; text-align: center; font-size: 14.5px; padding: 0 18px; }
+  .primary:disabled { opacity: .4; cursor: default; }
+  main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .banner { margin: 12px 24px 0; padding: 10px 14px; border-radius: 10px; background: var(--amber-bg); color: var(--amber); display: flex; gap: 12px; align-items: center; font-size: 13px; }
+  .banner button { margin-left: auto; white-space: nowrap; border: 1px solid #5c4a1f; border-radius: 7px; padding: 5px 10px; }
+  .view { flex: 1; min-height: 0; display: flex; }
+  .scroll { flex: 1; min-width: 0; overflow-y: auto; padding: 24px 26px 40px; }
+  aside { width: 280px; flex: none; border-left: 1px solid var(--line); background: var(--side); padding: 24px 20px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+  h1 { margin: 0; font-size: 28px; font-weight: 400; letter-spacing: -.015em; }
+  .sub { margin: 5px 0 18px; color: var(--muted); }
+  .big { font-size: 42px; font-weight: 300; line-height: 1; letter-spacing: -.02em; }
+  .tier-head { display: flex; align-items: baseline; gap: 10px; margin: 20px 0 8px; }
+  .tier-head b { font-weight: 500; }
+  .card { border: 1px solid var(--line); background: var(--panel); border-radius: 10px; margin-bottom: 6px; overflow: hidden; }
+  .card.on { border-color: var(--mint-line); background: var(--mint-bg); }
+  .row { display: flex; align-items: center; gap: 12px; min-height: 54px; padding: 7px 12px; }
+  .row.sm { min-height: 44px; }
+  .row .grow { flex: 1; min-width: 0; }
+  .row .title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .desc { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .size { font-size: 15px; white-space: nowrap; min-width: 76px; text-align: right; }
+  .row .when { width: 104px; text-align: right; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .cb { width: 18px; height: 18px; flex: none; border-radius: 5px; border: 1.5px solid #5A6878; display: flex; align-items: center; justify-content: center; }
+  .cb.on, .cb.part { background: var(--mint); border-color: var(--mint); }
+  .cb.off { visibility: hidden; }
+  .mark { width: 32px; height: 32px; flex: none; border-radius: 8px; background: var(--raise); color: var(--ink2); font-size: 11px; font-weight: 500; display: flex; align-items: center; justify-content: center; }
+  .chev { width: 28px; height: 28px; flex: none; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--muted); transition: transform .15s; }
+  .chev:hover { background: var(--raise); }
+  .open > .row .chev { transform: rotate(90deg); }
+  .tag { font-size: 10.5px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; padding: 2px 7px; border-radius: 5px; white-space: nowrap; color: var(--muted); background: var(--raise); }
+  .tag.t0 { color: var(--mint); background: #12261F; } .tag.t1 { color: var(--amber); background: var(--amber-bg); } .tag.t2 { color: var(--coral); background: var(--coral-bg); }
+  .detail { border-top: 1px solid var(--line); padding: 10px 12px 12px 44px; display: none; font-size: 12.5px; }
+  .open > .detail { display: block; }
+  .detail .kv { display: flex; gap: 10px; padding: 3px 0; }
+  .detail .kv > span:first-child { width: 96px; flex: none; color: var(--dim); }
+  .detail .kv > span:last-child { flex: 1; min-width: 0; word-break: break-all; user-select: text; }
+  .parts { margin-top: 6px; border-top: 1px solid var(--line); }
+  .parts .p { display: flex; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .parts .p span:first-child { flex: 1; min-width: 0; word-break: break-all; }
+  .link { color: var(--mint); font-size: 12px; white-space: nowrap; }
+  .link:hover { text-decoration: underline; }
+  .children { border-top: 1px solid var(--line); display: none; }
+  .open > .children { display: block; }
+  .children .item { border-bottom: 1px solid var(--line); }
+  .children .item:last-child { border-bottom: 0; }
+  .children .row { padding-left: 44px; }
+  input[type=search] { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 7px 11px; width: 240px; }
+  .center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 24px; }
+  .ring { position: relative; width: 300px; height: 300px; flex: none; }
+  .ring .in { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .ring .v { font-size: 38px; font-weight: 300; line-height: 1; letter-spacing: -.02em; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .spin { animation: spin 2.2s linear infinite; transform-origin: 150px 150px; }
+  .pulse { animation: pulse 1.4s ease-in-out infinite; }
+  .rise { animation: rise .35s ease-out both; }
+  .chips { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; width: min(860px, 100%); }
+  .chip { border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; display: flex; flex-direction: column; gap: 2px; color: var(--dim); transition: all .3s; font-size: 12.5px; }
+  .chip.run { border-color: #2b3f6b; color: var(--ink2); }
+  .chip.done { border-color: var(--mint-line); background: var(--mint-bg); color: var(--ink); }
+  .chip b { font-weight: 500; font-size: 14px; color: var(--dim); } .chip.done b { color: var(--mint); }
+  .crumbs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; color: var(--muted); margin: 6px 0 12px; }
+  .crumbs button { color: var(--ink2); padding: 2px 5px; border-radius: 5px; } .crumbs button:hover { background: var(--raise); }
+  .map { position: relative; flex: 1; min-height: 0; }
+  .blk { position: absolute; border-radius: 6px; padding: 7px 9px; overflow: hidden; background: var(--raise); border: 1.5px solid var(--bg); display: flex; flex-direction: column; justify-content: space-between; }
+  .blk:hover, .blk.sel { border-color: var(--ink); }
+  .blk.free { background: #0F1A16; color: var(--mint); border-color: var(--mint-line); }
+  .blk.system { background: #131922; color: var(--muted); }
+  .blk.hot { background: #143027; }
+  .blk span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
+  .blk b { font-weight: 400; font-size: 14px; }
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 10; }
+  .modal-bg.show { display: flex; }
+  .modal { width: 440px; background: var(--panel); border: 1px solid var(--line2); border-radius: 14px; padding: 22px; }
+  .modal h2 { margin: 0 0 8px; font-size: 19px; font-weight: 500; }
+  .modal .acts { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; }
+  .log { width: 460px; max-height: 420px; overflow-y: auto; }
+  .log .l { display: flex; gap: 10px; align-items: center; min-height: 32px; color: var(--dim); }
+  .log .l.done { color: var(--ink); } .log .l.fail { color: var(--coral); }
+  .log .l span:nth-child(2) { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  ::-webkit-scrollbar { width: 9px; } ::-webkit-scrollbar-thumb { background: #232d3a; border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
+</style>
+</head>
+<body>
+<div class="app">
+  <nav id="nav"></nav>
+  <main>
+    <div id="banner"></div>
+    <div class="view" id="view"></div>
+  </main>
+</div>
+<div class="modal-bg" id="modal"><div class="modal" id="modalBody"></div></div>
+
+<script>
+const TOKEN = "__TOKEN__";
+const $ = (s, r = document) => r.querySelector(s);
+const api = (path, body) => fetch(path, { method: body ? "POST" : "GET",
+  headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
+
+let st = null, items = [], byId = {}, groups = [], bundles = {}, home = "";
+let rev = -1, view = "scan", filter = "";
+const sel = new Set(), open = new Set();
+let ex = { path: "/", data: null, pick: null };
+let cleanIds = [], freeBefore = 0, hist = [];
+
+const fmt = (b) => { if (b == null) return "–"; b = Math.abs(b); const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
+  while (b >= 1000 && i < 4) { b /= 1000; i++; } return (i >= 3 ? b.toFixed(1) : Math.round(b)) + " " + u[i]; };
+const ago = (t) => { if (!t) return ""; const d = (Date.now() / 1000 - t) / 86400;
+  if (d < 1) return "today"; if (d < 2) return "yesterday"; if (d < 60) return Math.round(d) + " days ago";
+  if (d < 730) return Math.round(d / 30) + " months ago"; return Math.round(d / 365) + " years ago"; };
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const short = (p) => (p || "").replace(home, "~");
+const TIERS = [["No downside", "Rebuilt or re-downloaded automatically", "var(--mint)"],
+  ["Worth it", "Easy to get back if you need it", "var(--amber)"], ["Your call", "Check these before removing", "var(--coral)"]];
+const check = '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2l2.4 2.4 4.6-5" fill="none" stroke="#0D1117" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const dash = '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 6h6" stroke="#0D1117" stroke-width="2" stroke-linecap="round"/></svg>';
+const chev = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 1.5L7 5 3.5 8.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+// Sum sizes without double counting an item that sits inside another selected item.
+const sumSel = (list) => list.reduce((a, i) => a + ((i.inside && sel.has(i.inside)) || i.size_unknown ? 0 : i.size), 0);
+const selected = () => items.filter((i) => sel.has(i.id));
+const recItems = () => items.filter((i) => i.tier != null && i.action);
+const groupItems = (g) => items.filter((i) => i.group === g);
+const groupTotal = (g) => groupItems(g).reduce((a, i) => a + (i.inside ? 0 : i.size), 0);
+
+function actionText(i) {
+  switch (i.action) {
+    case "delete": return "Deleted permanently";
+    case "delete_parts": return "The parts listed below are deleted permanently";
+    case "trash": return "Moved to the Trash";
+    case "trash_parts": return "The parts listed below are moved to the Trash";
+    case "command": return "Runs: " + (i.cmd || []).join(" ");
+    case "delete_old": return `Files older than ${i.days} days are deleted permanently`;
+    case "empty_trash": return "The Trash is emptied";
+    default: return "View only. Clearwave won't remove this.";
+  }
+}
+const tagOf = (i) => i.tag ? [i.tag, i.tier != null ? "t" + i.tier : ""] : i.tier != null ? [["safe", "worth it", "your call"][i.tier], "t" + i.tier]
+  : i.action ? ["optional", ""] : ["view only", ""];
+
+function detailHtml(i) {
+  const parts = (i.parts || []).map((p) => `<div class="p"><span class="mono">${esc(p.label)}</span><span class="num muted">${fmt(p.size)}</span>
+    <button class="link" data-act="reveal" data-id="${i.id}" data-path="${esc(p.path)}">Show</button></div>`).join("");
+  return `<div class="detail">
+    <div class="kv"><span>What it is</span><span>${esc(i.note)}</span></div>
+    <div class="kv"><span>If you clean it</span><span>${esc(actionText(i))}</span></div>
+    ${i.path ? `<div class="kv"><span>Location</span><span class="mono">${esc(short(i.path))} &nbsp;<button class="link" data-act="reveal" data-id="${i.id}">Show in Finder</button></span></div>` : ""}
+    ${i.last_used ? `<div class="kv"><span>Last used</span><span>${ago(i.last_used)}</span></div>` : ""}
+    ${i.inside && byId[i.inside] ? `<div class="kv"><span>Part of</span><span>Worktree ${esc(byId[i.inside].name)}. Removing that worktree removes this too.</span></div>` : ""}
+    ${parts ? `<div class="parts">${parts}</div>` : ""}</div>`;
+}
+
+function itemRow(i, cls = "") {
+  const [tag, tc] = tagOf(i);
+  const on = sel.has(i.id);
+  return `<div class="item ${open.has(i.id) ? "open" : ""}" data-item="${i.id}">
+    <div class="row sm ${cls}">
+      <button class="cb ${i.action ? (on ? "on" : "") : "off"}" data-act="toggle" data-id="${i.id}" aria-label="Select ${esc(i.name)}" aria-pressed="${on}">${on ? check : ""}</button>
+      <button class="grow" data-act="open" data-id="${i.id}"><span class="title">${esc(i.name)}</span>
+        <span class="desc ${i.sub ? "" : "mono"}">${esc(i.sub || short(i.path) || i.note)}</span></button>
+      <span class="tag ${tc}">${esc(tag)}</span>
+      <span class="when">${ago(i.last_used)}</span>
+      <span class="size num">${i.size_unknown ? "varies" : fmt(i.size)}</span>
+      <button class="chev" data-act="open" data-id="${i.id}" aria-label="Details">${chev}</button>
+    </div>${detailHtml(i)}</div>`;
+}
+
+// ---------------------------------------------------------------- views
+function renderNav() {
+  const d = st.disk, rec = recItems();
+  const btn = (key, label, meta, dot) => `<button class="nav-btn ${view === key ? "on" : ""}" data-nav="${key}">
+    ${dot ? `<span class="dot" style="background:${dot}"></span>` : ""}<span>${label}</span><span class="meta num">${meta}</span></button>`;
+  $("#nav").innerHTML = `<div class="brand"><img src="/logo.svg" width="26" height="26" alt="">Clearwave</div>
+    ${btn("rec", "Recommended", rec.length ? fmt(rec.reduce((a, i) => a + (i.inside ? 0 : i.size), 0)) : "", "var(--mint)")}
+    ${btn("explore", "Explore disk", fmt(d.total), "var(--blue)")}
+    <div class="nav-label">By tool</div>
+    ${groups.map((g) => btn("g:" + g.key, g.title, groupItems(g.key).length ? fmt(groupTotal(g.key)) : "")).join("")}
+    <div class="nav-label">Log</div>${btn("history", "History", "")}
+    <div class="disk-mini"><span class="num">${fmt(d.free)}</span> free of ${fmt(d.total)}
+      <div class="bar"><span style="width:${(d.used / d.total * 100).toFixed(1)}%;background:#46566B"></span></div>
+      <span>${st.scanned_at ? "Scanned " + ago(st.scanned_at) + (st.scan_secs ? " in " + Math.round(st.scan_secs) + "s" : "") : ""}</span></div>
+    <button class="ghost" data-nav="rescan" ${st.scanning || st.cleaning ? "disabled" : ""}>Scan again</button>`;
+  $("#banner").innerHTML = st.fda ? "" : `<div class="banner"><span>Clearwave can't see some folders (Downloads, Mail, other apps' data), so totals may be low.
+    Turn on Full Disk Access for Clearwave, then reopen it.</span><button data-nav="privacy">Open settings</button></div>`;
+}
+
+function ring(pct, color, value, label) {
+  const C = 754;
+  return `<div class="ring"><svg width="300" height="300" viewBox="0 0 300 300" role="img" aria-label="${label}">
+    <circle cx="150" cy="150" r="120" fill="none" stroke="#18202B" stroke-width="12"/>
+    <circle id="arc" cx="150" cy="150" r="120" fill="none" stroke="var(--mint)" stroke-width="12" stroke-linecap="round" stroke-dasharray="${(C * pct).toFixed(0)} ${C}" transform="rotate(-90 150 150)" style="transition:stroke-dasharray .4s"/>
+    <g class="spin"><circle cx="150" cy="150" r="142" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="60 832" stroke-linecap="round"/></g></svg>
+    <div class="in"><div class="v num" id="ringV">${value}</div><div class="muted" style="margin-top:8px;font-size:13px">${label}</div></div></div>`;
+}
+
+function renderScan() {
+  $("#view").innerHTML = `<div class="center">${ring(st.pct, "var(--blue)", fmt(st.bytes), "scanned so far")}
+    <h1 style="font-size:22px">Looking through your Mac</h1>
+    <div class="mono muted" style="height:16px;max-width:680px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"><span class="pulse" style="color:var(--blue)">●</span> <span id="scanPath"></span></div>
+    <div class="chips" id="chips"></div></div>`;
+  tickScan();
+}
+function tickScan() {
+  if (!$("#chips")) return;
+  $("#arc").setAttribute("stroke-dasharray", (754 * st.pct).toFixed(0) + " 754");
+  $("#ringV").textContent = fmt(st.bytes);
+  $("#scanPath").textContent = st.pct >= 0.9 ? st.phase : short(st.path) || st.phase;
+  $("#chips").innerHTML = groups.map((g) => { const c = st.chips[g.key] || { status: "pending" };
+    return `<div class="chip ${c.status === "done" ? "done" : c.status === "running" ? "run" : ""}"><span>${g.title}</span>
+      <b class="num ${c.status === "running" ? "pulse" : ""}">${c.status === "done" ? fmt(c.size) : c.status === "running" ? "checking" : "…"}</b></div>`; }).join("");
+}
+
+function renderRec() {
+  const rec = recItems();
+  if (!rec.length) { $("#view").innerHTML = `<div class="center"><h1>Nothing to recommend</h1><div class="muted">Your Mac looks tidy. Explore the disk to see where space goes.</div></div>`; return; }
+  let html = `<h1>You can free up to ${fmt(rec.reduce((a, i) => a + (i.inside || i.size_unknown ? 0 : i.size), 0))}</h1>
+    <p class="sub">Ranked by how safe each one is. Open any row to see exactly what's in it. Nothing is removed until you press Clean.</p>`;
+  TIERS.forEach(([name, note, color], t) => {
+    const map = {};
+    rec.filter((i) => i.tier === t).forEach((i) => (map[i.bundle] ||= []).push(i));
+    const list = Object.entries(map).map(([k, its]) => ({ k, its: its.sort((a, b) => b.size - a.size), size: its.reduce((a, i) => a + i.size, 0) })).sort((a, b) => b.size - a.size);
+    if (!list.length) return;
+    html += `<div class="tier-head"><b style="color:${color}">${name}</b><span class="muted" style="font-size:12.5px">${note}</span>
+      <span style="flex:1"></span><span class="muted num" style="font-size:12.5px">${fmt(list.reduce((a, b) => a + b.size, 0))}</span></div>`;
+    list.forEach(({ k, its, size }) => {
+      const b = bundles[k] || { title: k, why: "", mark: "··" };
+      const n = its.filter((i) => sel.has(i.id)).length;
+      const state = n === its.length ? "on" : n ? "part" : "";
+      const key = t + ":" + k;
+      html += `<div class="card ${n ? "on" : ""} ${open.has(key) ? "open" : ""}" data-bundle="${key}">
+        <div class="row">
+          <button class="cb ${state}" data-act="toggle-bundle" data-key="${key}" aria-label="Select ${esc(b.title)}">${state === "on" ? check : state === "part" ? dash : ""}</button>
+          <span class="mark">${esc(b.mark)}</span>
+          <button class="grow" data-act="open-bundle" data-key="${key}"><span class="title">${esc(b.title)}${its.length > 1 ? ` <span class="muted">· ${its.length} items</span>` : ""}</span>
+            <span class="desc">${esc(its.length === 1 ? its[0].name + " · " + b.why : b.why)}</span></button>
+          <span class="size num">${its.every((i) => i.size_unknown) ? "varies" : fmt(size)}</span>
+          <button class="chev" data-act="open-bundle" data-key="${key}" aria-label="Details">${chev}</button>
+        </div>
+        <div class="children">${open.has(key) ? its.map((i) => itemRow(i)).join("") : ""}</div></div>`;
+    });
+  });
+  const picked = selected(), sum = sumSel(picked), d = st.disk;
+  $("#view").innerHTML = `<div class="scroll" id="scroll">${html}</div>${sidePanel(picked, sum, d)}`;
+}
+
+function sidePanel(picked, sum, d) {
+  return `<aside><div class="muted" style="font-size:12.5px">Selected</div><div class="big num">${fmt(sum)}</div>
+    <div class="muted">${picked.length} item${picked.length === 1 ? "" : "s"}</div>
+    <div><div class="bar" style="height:10px"><span style="width:${((d.used - sum) / d.total * 100).toFixed(1)}%;background:#46566B"></span><span style="width:${(sum / d.total * 100).toFixed(1)}%;background:var(--mint)"></span></div>
+      <div style="display:flex;justify-content:space-between;font-size:12px" class="muted"><span>Free now ${fmt(d.free)}</span><span style="color:var(--mint)">After ${fmt(d.free + sum)}</span></div></div>
+    <button class="primary" data-nav="clean" ${picked.length ? "" : "disabled"}>Clean ${fmt(sum)}</button>
+    <button class="ghost" data-nav="pick-safe">Select only "No downside"</button>
+    <button class="ghost" data-nav="pick-none">Clear selection</button>
+    <span style="flex:1"></span>
+    <div class="muted" style="font-size:12px;border-top:1px solid var(--line);padding-top:12px">Files you made go to the Trash. Caches and build output are deleted and rebuilt when needed.</div></aside>`;
+}
+
+function renderGroup(key) {
+  const g = groups.find((x) => x.key === key);
+  const q = filter.toLowerCase();
+  const list = groupItems(key).filter((i) => !q || i.name.toLowerCase().includes(q) || (i.path || "").toLowerCase().includes(q)).sort((a, b) => b.size - a.size);
+  const picked = selected();
+  $("#view").innerHTML = `<div class="scroll" id="scroll">
+    <div style="display:flex;align-items:flex-start;gap:16px"><div style="flex:1"><h1>${esc(g.title)}</h1><p class="sub">${esc(g.desc)}</p></div>
+      <input type="search" id="q" placeholder="Filter" value="${esc(filter)}" aria-label="Filter"></div>
+    <div class="card">${list.length ? `<div class="children" style="display:block;border-top:0">${list.map((i) => itemRow(i)).join("")}</div>` : `<div class="row muted">Nothing found here.</div>`}</div>
+  </div>${sidePanel(picked, sumSel(picked), st.disk)}`;
+  const qi = $("#q"); qi.oninput = () => { filter = qi.value; const pos = qi.selectionStart; renderGroup(key); const n = $("#q"); n.focus(); n.setSelectionRange(pos, pos); };
+}
+
+// squarified treemap
+function squarify(nodes, x, y, w, h) {
+  const out = []; const total = nodes.reduce((a, n) => a + n.size, 0); if (!total || w <= 0 || h <= 0) return out;
+  let rest = nodes.map((n) => ({ n, a: n.size / total * w * h }));
+  const worst = (row, side) => { const s = row.reduce((a, r) => a + r.a, 0); const mx = Math.max(...row.map((r) => r.a)), mn = Math.min(...row.map((r) => r.a));
+    return Math.max(side * side * mx / (s * s), s * s / (side * side * mn)); };
+  while (rest.length) {
+    const side = Math.min(w, h); let row = [rest[0]]; let i = 1;
+    while (i < rest.length && worst(row.concat(rest[i]), side) <= worst(row, side)) row.push(rest[i++]);
+    const s = row.reduce((a, r) => a + r.a, 0); let off = 0;
+    if (w >= h) { const cw = s / h; row.forEach((r) => { const ch = r.a / cw; out.push({ n: r.n, x, y: y + off, w: cw, h: ch }); off += ch; }); x += cw; w -= cw; }
+    else { const rh = s / w; row.forEach((r) => { const cw = r.a / rh; out.push({ n: r.n, x: x + off, y, w: cw, h: rh }); off += cw; }); y += rh; h -= rh; }
+    rest = rest.slice(row.length);
+  }
+  return out;
+}
+const reclaimUnder = (p) => p ? recItems().filter((i) => !i.inside && i.path && (i.path === p || i.path.startsWith(p + "/"))).reduce((a, i) => a + i.size, 0) : 0;
+
+async function loadExplore(path) { ex = { path, data: await api("/api/explore?path=" + encodeURIComponent(path)), pick: null }; if (view === "explore") renderExplore(); }
+function renderExplore() {
+  if (!ex.data) { $("#view").innerHTML = `<div class="center muted">Loading…</div>`; loadExplore(ex.path); return; }
+  const d = ex.data;
+  const parts = d.path === "/" ? [] : d.path.split("/").filter(Boolean);
+  let acc = ""; const crumbs = [`<button data-ex="/">Macintosh HD</button>`].concat(parts.map((p) => { acc += "/" + p; return `<button data-ex="${esc(acc)}">${esc(p)}</button>`; })).join(" › ");
+  const pick = ex.pick != null ? d.children[ex.pick] : null;
+  const rc = pick ? reclaimUnder(pick.kind === "dir" ? pick.path : null) : reclaimUnder(d.path === "/" ? null : d.path);
+  const target = pick || d;
+  $("#view").innerHTML = `<div style="flex:1;min-width:0;display:flex;flex-direction:column;padding:24px 26px 20px">
+      <h1>Where ${fmt(d.size)} went</h1><div class="crumbs">${crumbs}</div><div class="map" id="map"></div></div>
+    <aside><div class="muted" style="font-size:12.5px">${pick ? "Selected" : "This folder"}</div>
+      <div style="font-size:20px;word-break:break-all">${esc(target.name)}</div><div class="big num">${fmt(target.size)}</div>
+      ${rc ? `<div style="color:var(--mint)">${fmt(rc)} of this is in Recommended</div>` : ""}
+      ${pick && pick.kind === "dir" && pick.path ? `<button class="ghost" data-ex="${esc(pick.path)}">Open this folder</button>` : ""}
+      ${target.path ? `<button class="ghost" data-act="reveal-path" data-path="${esc(target.path)}">Show in Finder</button>` : ""}
+      <div style="border-top:1px solid var(--line);padding-top:10px;font-size:12.5px">${d.children.slice(0, 12).map((c, i) => `<button data-pick="${i}" style="display:flex;width:100%;gap:8px;padding:4px 0;${ex.pick === i ? "color:var(--mint)" : ""}">
+        <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.name)}</span><span class="muted num">${fmt(c.size)}</span></button>`).join("")}</div></aside>`;
+  const map = $("#map"), r = map.getBoundingClientRect();
+  const nodes = d.children.map((c, i) => ({ ...c, i })).filter((c) => c.size / d.size > 0.002);
+  map.innerHTML = squarify(nodes, 0, 0, r.width, r.height).map(({ n, x, y, w, h }) => {
+    const hot = n.kind === "dir" && reclaimUnder(n.path) > n.size * 0.15;
+    return `<button class="blk ${n.kind} ${hot ? "hot" : ""} ${ex.pick === n.i ? "sel" : ""}" data-pick="${n.i}" ${n.kind === "dir" && n.path ? `data-dbl="${esc(n.path)}"` : ""}
+      style="left:${x}px;top:${y}px;width:${w}px;height:${h}px" title="${esc(n.name)} · ${fmt(n.size)}">${w > 54 && h > 30 ? `<span>${esc(n.name)}</span>${h > 48 ? `<b class="num">${fmt(n.size)}</b>` : ""}` : ""}</button>`; }).join("");
+}
+
+function renderCleaning() {
+  const c = st.clean, done = c.log.length, list = cleanIds.map((id) => byId[id] || c.log.find((l) => l.id === id)).filter(Boolean);
+  const rows = cleanIds.map((id) => { const l = c.log.find((x) => x.id === id), it = byId[id] || l; if (!it) return "";
+    const now = !l && c.current === it.name;
+    return `<div class="l ${l ? (l.ok ? "done" : "fail") : now ? "done" : ""}"><span style="width:16px;text-align:center;color:${l ? (l.ok ? "var(--mint)" : "var(--coral)") : now ? "var(--blue)" : "var(--dim)"}" class="${now ? "pulse" : ""}">${l ? (l.ok ? "✓" : "✕") : now ? "●" : "○"}</span>
+      <span title="${esc(l && !l.ok ? l.msg : "")}">${esc(it.name)}${l && !l.ok ? " · " + esc(l.msg) : ""}</span><span class="num">${fmt(it.size)}</span></div>`; }).join("");
+  $("#view").innerHTML = `<div class="center" style="flex-direction:row;gap:54px">${ring(c.total ? done / c.total : 0, "var(--mint)", fmt(c.freed), "freed so far")}
+    <div><h1 style="font-size:22px;margin-bottom:12px">Cleaning ${done} of ${c.total}</h1><div class="log">${rows}</div></div></div>`;
+  const cur = $(".log .pulse"); if (cur) cur.scrollIntoView({ block: "center" });
+}
+
+function renderDone() {
+  const c = st.clean, d = st.disk, fails = c.log.filter((l) => !l.ok);
+  $("#view").innerHTML = `<div class="center rise"><div style="color:var(--mint);font-weight:500">Done</div>
+    <h1 style="font-size:84px;font-weight:300;line-height:1;letter-spacing:-.03em" class="num">${fmt(c.freed)}</h1>
+    <div class="muted" style="font-size:15px">freed. Your Mac now has ${fmt(d.free)} free.</div>
+    <div style="width:520px"><div style="display:flex;justify-content:space-between;font-size:12px" class="muted"><span>Before</span><span>${fmt(freeBefore)} free</span></div>
+      <div class="bar" style="height:10px"><span style="width:${((d.total - freeBefore) / d.total * 100).toFixed(1)}%;background:#46566B"></span></div>
+      <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:10px" class="muted"><span>After</span><span style="color:var(--mint)">${fmt(d.free)} free</span></div>
+      <div class="bar" style="height:10px"><span style="width:${(d.used / d.total * 100).toFixed(1)}%;background:#46566B"></span></div></div>
+    ${fails.length ? `<div class="log" style="max-height:140px">${fails.map((l) => `<div class="l fail"><span>✕</span><span title="${esc(l.msg)}">${esc(l.name)} · ${esc(l.msg)}</span></div>`).join("")}</div>` : ""}
+    <div class="muted" style="font-size:12.5px;max-width:520px;text-align:center">Some space (Docker, the Trash) is only returned to macOS after a moment, so the number can keep growing.</div>
+    <button class="ghost" data-nav="rec" style="height:42px;padding:0 20px">Back to recommendations</button></div>`;
+}
+
+async function renderHistory() {
+  hist = await api("/api/history");
+  $("#view").innerHTML = `<div class="scroll"><h1>History</h1><p class="sub">Every cleanup Clearwave has run on this Mac.</p>
+    ${hist.length ? hist.slice().reverse().map((h) => `<div class="card"><div class="row"><span class="grow"><span class="title">${new Date(h.at * 1000).toLocaleString()}</span>
+      <span class="desc">${esc(h.items.slice(0, 6).join(", "))}${h.items.length > 6 ? ` and ${h.items.length - 6} more` : ""}</span></span><span class="size num">${fmt(h.freed)}</span></div></div>`).join("")
+      : `<div class="muted">Nothing cleaned yet.</div>`}</div>`;
+}
+
+function render(keepScroll) {
+  const sc = $("#scroll"), top = sc ? sc.scrollTop : 0;
+  renderNav();
+  if (view === "scan") renderScan();
+  else if (view === "rec") renderRec();
+  else if (view === "explore") renderExplore();
+  else if (view === "cleaning") renderCleaning();
+  else if (view === "done") renderDone();
+  else if (view === "history") renderHistory();
+  else if (view.startsWith("g:")) renderGroup(view.slice(2));
+  if (keepScroll && $("#scroll")) $("#scroll").scrollTop = top;
+}
+
+// ---------------------------------------------------------------- events
+function confirmClean() {
+  const picked = selected(), sum = sumSel(picked);
+  const n = (a) => picked.filter((i) => a.includes(i.action)).length;
+  const del = n(["delete", "delete_parts", "delete_old", "empty_trash"]), tr = n(["trash", "trash_parts"]), cmd = n(["command"]);
+  const risky = picked.filter((i) => i.tier === 2 || i.tier == null);
+  $("#modalBody").innerHTML = `<h2>Clean ${fmt(sum)}?</h2>
+    <div class="muted">${[del && `${del} deleted permanently`, tr && `${tr} moved to the Trash`, cmd && `${cmd} cleanup command${cmd > 1 ? "s" : ""} run`].filter(Boolean).join(" · ")}</div>
+    ${risky.length ? `<div style="margin-top:12px;color:var(--coral)">Includes ${risky.length} item${risky.length > 1 ? "s" : ""} outside the safe tiers:</div>
+      <div class="muted" style="max-height:120px;overflow:auto;font-size:12.5px;margin-top:4px">${risky.map((i) => esc(i.name)).join("<br>")}</div>` : ""}
+    <div class="acts"><button class="ghost" data-nav="modal-close">Cancel</button><button class="primary" data-nav="clean-go" style="height:36px">Clean now</button></div>`;
+  $("#modal").classList.add("show");
+}
+
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-nav],[data-act],[data-ex],[data-pick]"); if (!t) return;
+  const nav = t.dataset.nav, act = t.dataset.act;
+  if (t.dataset.ex) return loadExplore(t.dataset.ex);
+  if (t.dataset.pick != null) { const i = +t.dataset.pick; if (ex.pick === i && t.dataset.dbl) return loadExplore(t.dataset.dbl); ex.pick = i; return renderExplore(); }
+  if (nav === "rescan") { await api("/api/scan", {}); view = "scan"; return poll(true); }
+  if (nav === "privacy") return api("/api/open-privacy", {});
+  if (nav === "pick-safe") { sel.clear(); items.forEach((i) => i.tier === 0 && i.action && sel.add(i.id)); return render(true); }
+  if (nav === "pick-none") { sel.clear(); return render(true); }
+  if (nav === "clean") return confirmClean();
+  if (nav === "modal-close") return $("#modal").classList.remove("show");
+  if (nav === "clean-go") {
+    $("#modal").classList.remove("show");
+    cleanIds = selected().sort((a, b) => (a.inside ? 0 : 1) - (b.inside ? 0 : 1)).map((i) => i.id);
+    freeBefore = st.disk.free;
+    const r = await api("/api/clean", { ids: cleanIds }); if (r.error) return;
+    view = "cleaning"; return poll(true);
+  }
+  if (nav) { if (st.scanning && nav !== "scan") return; view = nav; if (nav === "explore") ex = { path: "/", data: null, pick: null }; filter = ""; return render(); }
+  if (act === "reveal") return api("/api/reveal", { id: t.dataset.id, path: t.dataset.path });
+  if (act === "reveal-path") return api("/api/reveal", { path: t.dataset.path });
+  if (act === "toggle") { const id = t.dataset.id; sel.has(id) ? sel.delete(id) : sel.add(id); return render(true); }
+  if (act === "open") { const id = t.dataset.id; open.has(id) ? open.delete(id) : open.add(id); return render(true); }
+  if (act === "open-bundle") { const k = t.dataset.key; open.has(k) ? open.delete(k) : open.add(k); return render(true); }
+  if (act === "toggle-bundle") {
+    const [tier, k] = [t.dataset.key[0], t.dataset.key.slice(2)];
+    const its = recItems().filter((i) => i.tier === +tier && i.bundle === k);
+    const all = its.every((i) => sel.has(i.id)); its.forEach((i) => all ? sel.delete(i.id) : sel.add(i.id)); return render(true);
+  }
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#modal").classList.remove("show"); });
+window.addEventListener("resize", () => view === "explore" && renderExplore());
+
+let timer = null;
+async function poll(force) {
+  clearTimeout(timer);
+  try {
+    const s = await api("/api/state?rev=" + rev);
+    const wasBusy = st && (st.scanning || st.cleaning);
+    st = s;
+    let changed = force || false;
+    if (s.items) {
+      const firstLoad = rev === -1 || s.rev !== rev;
+      items = s.items; byId = Object.fromEntries(items.map((i) => [i.id, i])); groups = s.groups; bundles = s.bundles; home = s.home; rev = s.rev;
+      for (const id of [...sel]) if (!byId[id]) sel.delete(id);
+      if (firstLoad && !s.cleaning && view !== "cleaning" && view !== "done" && !sel.size) items.forEach((i) => i.tier === 0 && i.action && sel.add(i.id));
+      changed = true;
+    }
+    if (!groups.length && s.scanning) { groups = Object.keys(s.chips).map((k) => ({ key: k, title: k[0].toUpperCase() + k.slice(1), desc: "" })); }
+    if (s.scanning && view !== "scan") { view = "scan"; changed = true; }
+    if (!s.scanning && view === "scan") { view = decodeURIComponent(location.hash.slice(1)) || "rec"; changed = true; }
+    if (view === "cleaning" && s.clean.done) { view = "done"; changed = true; }
+    if (changed) render(true);
+    else if (view === "scan") tickScan();
+    else if (view === "cleaning") renderCleaning();
+    else if (wasBusy !== (s.scanning || s.cleaning)) renderNav();
+    timer = setTimeout(poll, s.scanning || s.cleaning ? 300 : 3000);
+  } catch (err) { timer = setTimeout(poll, 2000); }
+}
+poll(true);
+</script>
+</body>
+</html>
