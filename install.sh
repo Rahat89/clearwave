@@ -22,6 +22,13 @@ DEST=/Applications
 [ -w "$DEST" ] || DEST="$HOME/Applications"
 mkdir -p "$DEST"
 osascript -e 'quit app "Clearwave"' >/dev/null 2>&1 || true
+# macOS ties Full Disk Access to the app's signature. Releases share one, so the permission normally
+# carries over. If the installed copy was signed differently, clear its stale entry so the list is clean.
+req() { codesign -d -r- "$1" 2>/dev/null | sed -n 's/^.*designated => //p'; }
+if [ -d "$DEST/Clearwave.app" ] && [ "$(req "$DEST/Clearwave.app")" != "$(req "$TMP/Clearwave.app")" ]; then
+  tccutil reset SystemPolicyAllFiles local.clearwave >/dev/null 2>&1 || true
+  echo "This version is signed differently from the one you had: allow Full Disk Access once more."
+fi
 rm -rf "$DEST/Clearwave.app"
 mv "$TMP/Clearwave.app" "$DEST/Clearwave.app"
 # The app isn't signed with an Apple developer certificate, so clear the download flag that makes macOS block it.

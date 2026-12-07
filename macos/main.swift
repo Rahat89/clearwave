@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var window: NSWindow!
     var web: WKWebView!
     var server: Process?
+    var home: URLRequest?
+    let key = UUID().uuidString
     let bg = NSColor(red: 0x0D / 255.0, green: 0x11 / 255.0, blue: 0x17 / 255.0, alpha: 1)
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -43,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         p.executableURL = URL(fileURLWithPath: python)
         p.arguments = ["-B", script]
         var env = ProcessInfo.processInfo.environment
-        env["CLEARWAVE_CHILD"] = "1"
+        env["CLEARWAVE_KEY"] = key
         env["CLEARWAVE_VERSION"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         p.environment = env
         let out = Pipe()
@@ -55,7 +57,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                   line.hasPrefix("CLEARWAVE "), let port = Int(line.dropFirst(10)) else { return }
             handle.readabilityHandler = nil
             DispatchQueue.main.async {
-                self?.web.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!))
+                guard let self = self else { return }
+                // The scanner only serves the interface to a request carrying this launch's key.
+                var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!)
+                req.setValue(self.key, forHTTPHeaderField: "X-Clearwave-Key")
+                self.home = req
+                self.web.load(req)
             }
         }
         p.terminationHandler = { [weak self] proc in
@@ -95,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         decisionHandler(.allow)
     }
 
-    @objc func reload() { web.reload() }
+    @objc func reload() { if let home = home { web.load(home) } }
 
     func buildMenu() {
         let main = NSMenu()

@@ -12,6 +12,7 @@ system caches) and recommends what is safe to remove.
 - `macos/main.swift`: the native window. It starts `server.py` as a child process and loads the UI.
 - `build.sh`: compiles the Swift shell (universal binary), assembles `build/Clearwave.app` and installs it to `/Applications`.
 - `release.sh`: builds, zips and publishes a GitHub release. `VERSION` holds the version number.
+- `signing-setup.sh`: one-time creation of the release signing certificate (release machine only).
 - `install.sh`: what users run to install or update from the latest release. No build tools needed.
 - `assets/AppIcon.icns`, `web/logo.svg`: the icon and logo.
 
@@ -20,7 +21,6 @@ system caches) and recommends what is safe to remove.
 ```sh
 ./build.sh                                   # build and install the app
 ./build.sh --no-install                      # build only
-CLEARWAVE_PORT=47900 python3 -B server.py    # run the scanner alone; open http://127.0.0.1:47900
 python3 -m py_compile server.py              # quick syntax check
 ```
 
@@ -78,5 +78,14 @@ time must be in the bundle or already on a stock Mac with the command line tools
 ## macOS permissions
 
 The app needs Full Disk Access to see every folder; without it macOS prompts per folder and some
-folders read as empty. The build is signed ad hoc, so macOS treats every rebuild as a new app and
-the permission has to be granted again.
+folders read as empty. macOS ties the permission to the app's signature. Releases are signed with a
+self-signed certificate ("Clearwave Signing", in `~/Library/Keychains/clearwave-signing.keychain-db`
+on the release machine, created by `signing-setup.sh`), so updates keep the permission. Never
+publish a release signed any other way, and never commit the keychain. Builds on other machines are
+ad hoc signed and lose the permission on every rebuild.
+
+## Mac app only
+
+There is no browser mode. `server.py` refuses to start without the launch key the app passes in
+`CLEARWAVE_KEY`, and only serves the interface to requests carrying it. Don't add a way around this.
+To test a detector, import `server` as shown above.

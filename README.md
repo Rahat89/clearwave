@@ -46,8 +46,7 @@ about folders one at a time and some folders read as empty.
    isn't listed).
 3. Click **Reopen now**.
 
-You have to repeat this after every update, because the app isn't signed with a stable certificate
-and macOS treats each version as a new app.
+You do this once. Updates keep the permission, because every release is signed with the same certificate.
 
 ## Using it
 
@@ -95,22 +94,26 @@ Treat it as a new tool: the first time, clean one small item and check the resul
 | Native window | Swift (AppKit + WebKit) | `macos/main.swift` |
 | Scanner, detectors, cleaner | Python 3, standard library only | `server.py` |
 | Interface | HTML, CSS and plain JavaScript, no framework | `web/index.html` |
-| Build | Bash | `build.sh` |
+| Build, release, install | Bash | `build.sh`, `release.sh`, `install.sh` |
 
 The Swift app starts the Python scanner as a child process and shows the interface in a web view.
 The scanner uses the Python that ships with the Xcode command line tools, so it is written for Python 3.9.
 
 ## Working on it
 
-Building needs the Xcode command line tools (`xcode-select --install`).
+Clearwave only runs as the Mac app; there is no browser version. You only need to build it if you are
+changing it. Building needs the Xcode command line tools (`xcode-select --install`).
 
 ```sh
-./build.sh                                   # build and install to /Applications
-./build.sh --no-install                      # build only
-CLEARWAVE_PORT=47900 python3 -B server.py    # run the scanner alone, then open http://127.0.0.1:47900
+./build.sh               # build and install to /Applications
+./build.sh --no-install  # build only
 ```
 
+A build made this way is signed ad hoc, so macOS asks for Full Disk Access again after each build.
+
 To publish an update: change the number in `VERSION`, commit, and run `./release.sh "what changed"`.
-It builds the app and attaches `Clearwave.zip` to a new GitHub release, which `install.sh` picks up.
+It builds the app, signs it with the release certificate and attaches `Clearwave.zip` to a new GitHub
+release, which `install.sh` picks up. Only the release machine has the certificate
+(`signing-setup.sh` creates it, once).
 
 `CLAUDE.md` describes how a scan works and the rules every finding has to follow.

@@ -27,6 +27,7 @@ HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "web")
 TOKEN = secrets.token_hex(16)
+APP_KEY = os.environ.get("CLEARWAVE_KEY", "")   # set by the app when it starts the scanner
 DATA_VOLUME = "/System/Volumes/Data" if os.path.exists("/System/Volumes/Data") else "/"
 DATA_DIR = os.path.join(HOME, "Library/Application Support/Clearwave")
 DAY = 86400
@@ -1561,6 +1562,9 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         if u.path in ("/", "/index.html"):
+            # Only the Clearwave app window knows the launch key, so a browser can't open the interface.
+            if self.headers.get("X-Clearwave-Key") != APP_KEY:
+                return self._send(403, b"Clearwave is a Mac app. Open Clearwave from your Applications folder.", "text/plain")
             html = open(os.path.join(WEB, "index.html"), encoding="utf-8").read()
             return self._send(200, html.replace("__TOKEN__", TOKEN).encode(), MIME[".html"])
         if u.path == "/logo.svg":
@@ -1659,10 +1663,10 @@ def parent_watch():
 
 
 def main():
-    port = int(os.environ.get("CLEARWAVE_PORT", "0"))
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    if os.environ.get("CLEARWAVE_CHILD"):
-        threading.Thread(target=parent_watch, daemon=True).start()
+    if not APP_KEY:
+        sys.exit("Clearwave is a Mac app: open Clearwave from your Applications folder.")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=parent_watch, daemon=True).start()
     print("CLEARWAVE %d" % server.server_address[1], flush=True)
     # Without Full Disk Access macOS would ask about folders one by one, so wait for the one-time setup.
     if S["fda"] or prefs().get("skip_setup"):

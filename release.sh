@@ -5,6 +5,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 VERSION=$(cat VERSION)
 if [ -n "$(git status --porcelain)" ]; then echo "Commit your changes first."; exit 1; fi
+if [ ! -f "$HOME/Library/Keychains/clearwave-signing.keychain-db" ]; then
+  echo "No release certificate on this machine. Releases must all be signed with the same one,"
+  echo "or users lose Full Disk Access on update. Run ./signing-setup.sh on the release machine only."
+  exit 1
+fi
 ./build.sh --no-install
 (cd build && ditto -c -k --keepParent Clearwave.app Clearwave.zip)
 git push -q
