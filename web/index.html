@@ -384,14 +384,25 @@ function renderExplore() {
 }
 
 function renderCleaning() {
-  const c = st.clean, done = c.log.length, list = cleanIds.map((id) => byId[id] || c.log.find((l) => l.id === id)).filter(Boolean);
-  const rows = cleanIds.map((id) => { const l = c.log.find((x) => x.id === id), it = byId[id] || l; if (!it) return "";
+  // Build the screen once, then only update its parts, so the ring animation keeps running between updates.
+  $("#view").innerHTML = `<div class="center" style="flex-direction:row;gap:54px">${ring(0, "var(--mint)", "0 B", "freed so far")}
+    <div><h1 style="font-size:22px;margin-bottom:12px" id="cleanH"></h1><div class="log" id="cleanLog"></div></div></div>`;
+  tickCleaning();
+}
+function tickCleaning() {
+  if (!$("#cleanLog")) return renderCleaning();
+  const c = st.clean, done = c.log.length;
+  $("#arc").setAttribute("stroke-dasharray", (754 * (c.total ? done / c.total : 0)).toFixed(0) + " 754");
+  $("#ringV").textContent = fmt(c.freed);
+  $("#cleanH").textContent = `Cleaning ${Math.min(done + 1, c.total)} of ${c.total}`;
+  const sig = done + "|" + c.current;
+  if (tickCleaning.sig === sig) return;
+  tickCleaning.sig = sig;
+  $("#cleanLog").innerHTML = cleanIds.map((id) => { const l = c.log.find((x) => x.id === id), it = byId[id] || l; if (!it) return "";
     const now = !l && c.current === it.name;
-    return `<div class="l ${l ? (l.ok ? "done" : "fail") : now ? "done" : ""}"><span style="width:16px;text-align:center;color:${l ? (l.ok ? "var(--mint)" : "var(--coral)") : now ? "var(--blue)" : "var(--dim)"}" class="${now ? "pulse" : ""}">${l ? (l.ok ? "✓" : "✕") : now ? "●" : "○"}</span>
+    return `<div class="l ${l ? (l.ok ? "done" : "fail") : now ? "done" : ""}" ${now ? 'id="cleanNow"' : ""}><span style="width:16px;text-align:center;color:${l ? (l.ok ? "var(--mint)" : "var(--coral)") : now ? "var(--blue)" : "var(--dim)"}" class="${now ? "pulse" : ""}">${l ? (l.ok ? "✓" : "✕") : now ? "●" : "○"}</span>
       <span title="${esc(l && !l.ok ? l.msg : "")}">${esc(it.name)}${l && !l.ok ? " · " + esc(l.msg) : ""}</span><span class="num">${fmt(it.size)}</span></div>`; }).join("");
-  $("#view").innerHTML = `<div class="center" style="flex-direction:row;gap:54px">${ring(c.total ? done / c.total : 0, "var(--mint)", fmt(c.freed), "freed so far")}
-    <div><h1 style="font-size:22px;margin-bottom:12px">Cleaning ${done} of ${c.total}</h1><div class="log">${rows}</div></div></div>`;
-  const cur = $(".log .pulse"); if (cur) cur.scrollIntoView({ block: "center" });
+  const cur = $("#cleanNow"); if (cur) cur.scrollIntoView({ block: "center" });
 }
 
 function renderDone() {
@@ -463,7 +474,7 @@ document.addEventListener("click", async (e) => {
     cleanIds = selected().sort((a, b) => (a.inside ? 0 : 1) - (b.inside ? 0 : 1)).map((i) => i.id);
     freeBefore = st.disk.free;
     const r = await api("/api/clean", { ids: cleanIds }); if (r.error) return;
-    view = "cleaning"; return poll(true);
+    view = "cleaning"; tickCleaning.sig = null; return poll(true);
   }
   if (nav) { if ((st.scanning && nav !== "scan") || view === "setup") return; view = nav; if (nav === "explore") ex = { path: "/", data: null, pick: null }; filter = ""; return render(); }
   if (act === "reveal") return api("/api/reveal", { id: t.dataset.id, path: t.dataset.path });
@@ -514,7 +525,7 @@ async function poll(force) {
     if (view === "cleaning" && s.clean.done) { view = "done"; changed = true; }
     if (changed) render(true);
     else if (view === "scan") tickScan();
-    else if (view === "cleaning") renderCleaning();
+    else if (view === "cleaning") tickCleaning();
     else if (wasBusy !== (s.scanning || s.cleaning)) renderNav();
     timer = setTimeout(poll, s.scanning || s.cleaning ? 300 : view === "setup" ? 1200 : 3000);
   } catch (err) { timer = setTimeout(poll, 2000); }
