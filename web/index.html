@@ -34,6 +34,8 @@
   .bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--raise); margin: 7px 0; }
   .ghost { height: 36px; border-radius: 8px; border: 1px solid var(--line2); text-align: center; color: var(--ink2); padding: 0 14px; }
   .ghost:hover { border-color: var(--dim); }
+  .ghost.sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 7px; margin-right: 6px; }
+  .open > .row > .chev:not([data-act=open]) { transform: none; }
   .primary { height: 44px; border-radius: 10px; background: var(--mint); color: #0D1117; font-weight: 500; text-align: center; font-size: 14.5px; padding: 0 18px; }
   .primary:disabled { opacity: .4; cursor: default; }
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -151,6 +153,8 @@ const TIERS = [["No downside", "Rebuilt or re-downloaded automatically", "var(--
   ["Worth it", "Easy to get back if you need it", "var(--amber)"], ["Your call", "Check these before removing", "var(--coral)"]];
 const check = '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2l2.4 2.4 4.6-5" fill="none" stroke="#0D1117" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const dash = '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 6h6" stroke="#0D1117" stroke-width="2" stroke-linecap="round"/></svg>';
+const folder = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M1.5 3.5h3.6l1.2 1.4h6.2v6.6h-11z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+const inside = {};
 const chev = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 1.5L7 5 3.5 8.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // Sum sizes without double counting an item that sits inside another selected item.
@@ -181,10 +185,23 @@ function detailHtml(i) {
   return `<div class="detail">
     <div class="kv"><span>What it is</span><span>${esc(i.note)}</span></div>
     <div class="kv"><span>If you clean it</span><span>${esc(actionText(i))}</span></div>
-    ${i.path ? `<div class="kv"><span>Location</span><span class="mono">${esc(short(i.path))} &nbsp;<button class="link" data-act="reveal" data-id="${i.id}">Show in Finder</button></span></div>` : ""}
+    ${i.path ? `<div class="kv"><span>Location</span><span class="mono">${esc(short(i.path))}</span></div>
+    <div class="kv"><span></span><span><button class="ghost sm" data-act="reveal" data-id="${i.id}">Show in Finder</button>
+      <button class="ghost sm" data-act="open-folder" data-id="${i.id}">Open folder</button>
+      <button class="ghost sm" data-act="contents" data-id="${i.id}">${inside[i.id] ? "Hide contents" : "See what's inside"}</button></span></div>` : ""}
+    ${inside[i.id] ? contentsHtml(i) : ""}
     ${i.last_used ? `<div class="kv"><span>Last used</span><span>${ago(i.last_used)}</span></div>` : ""}
     ${i.inside && byId[i.inside] ? `<div class="kv"><span>Part of</span><span>Worktree ${esc(byId[i.inside].name)}. Removing that worktree removes this too.</span></div>` : ""}
     ${parts ? `<div class="parts">${parts}</div>` : ""}</div>`;
+}
+
+function contentsHtml(i) {
+  const c = inside[i.id];
+  if (c === "loading") return `<div class="muted" style="padding:6px 0">Reading folder…</div>`;
+  if (!c.rows || !c.rows.length) return `<div class="muted" style="padding:6px 0">This is a single file or an empty folder.</div>`;
+  return `<div class="parts">${c.rows.map((r) => `<div class="p"><span class="mono">${r.dir ? "▸ " : ""}${esc(r.name)}</span><span class="muted" style="width:96px;text-align:right">${ago(r.modified)}</span>
+    <span class="num muted" style="width:70px;text-align:right">${fmt(r.size)}</span><button class="link" data-act="reveal" data-id="${i.id}" data-path="${esc(r.path)}">Show</button></div>`).join("")}
+    ${c.total > c.rows.length ? `<div class="muted" style="padding:6px 0">Showing the ${c.rows.length} largest of ${c.total}. Open the folder to see the rest.</div>` : ""}</div>`;
 }
 
 function itemRow(i, cls = "") {
@@ -198,6 +215,7 @@ function itemRow(i, cls = "") {
       <span class="tag ${tc}">${esc(tag)}</span>
       <span class="when">${ago(i.last_used)}</span>
       <span class="size num">${i.size_unknown ? "varies" : fmt(i.size)}</span>
+      ${i.path ? `<button class="chev" style="transform:none" data-act="reveal" data-id="${i.id}" aria-label="Show in Finder" title="Show in Finder">${folder}</button>` : `<span style="width:28px"></span>`}
       <button class="chev" data-act="open" data-id="${i.id}" aria-label="Details">${chev}</button>
     </div>${detailHtml(i)}</div>`;
 }
@@ -449,6 +467,9 @@ document.addEventListener("click", async (e) => {
   }
   if (nav) { if ((st.scanning && nav !== "scan") || view === "setup") return; view = nav; if (nav === "explore") ex = { path: "/", data: null, pick: null }; filter = ""; return render(); }
   if (act === "reveal") return api("/api/reveal", { id: t.dataset.id, path: t.dataset.path });
+  if (act === "open-folder") return api("/api/open-folder", { id: t.dataset.id });
+  if (act === "contents") { const id = t.dataset.id; if (inside[id]) { delete inside[id]; return render(true); }
+    inside[id] = "loading"; render(true); inside[id] = await api("/api/contents?id=" + id); return render(true); }
   if (act === "reveal-path") return api("/api/reveal", { path: t.dataset.path });
   if (act === "tier-all" || act === "tier-none") { recItems().filter((i) => i.tier === +t.dataset.tier).forEach((i) => act === "tier-all" ? sel.add(i.id) : sel.delete(i.id)); return render(true); }
   if (act === "group-all" || act === "group-none") {
