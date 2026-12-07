@@ -177,7 +177,7 @@ BUNDLES = {
     "docker-volumes": ("Unused Docker volumes", "No container uses them, but some may hold database data. Check first.", "Dk"),
     "docker-stopped": ("Stopped containers", "Containers that are not running.", "Dk"),
     "docker-desktop": ("Docker Desktop leftovers", "Data left by Docker Desktop, which is not running.", "Dk"),
-    "db-logs": ("Database logs", "Binary logs kept by the database server. Your databases are not touched.", "Db"),
+    "db-logs": ("Database logs", "Old change logs kept by the database server. Your databases are not touched.", "Db"),
     "temp": ("Temporary files older than 3 days", "Left behind by test runs and build tools.", "Tm"),
     "app-caches": ("App caches", "Rebuilt automatically when apps need them.", "Ca"),
     "logs": ("Old logs", "Log files from apps and tools.", "Lg"),
@@ -722,12 +722,34 @@ def d_databases(it):
                     continue
                 logs.append({"label": n, "path": p, "size": s})
                 logsize += s
-        if logsize > 100 << 20 and which("mysql"):
-            logs.sort(key=lambda x: x["label"])
-            it.add("databases", "MySQL binary logs (%d files)" % len(logs), logsize, datadir, "command", 0, "db-logs",
-                   "A record of past changes, only needed for replication or point-in-time recovery. "
-                   "MySQL keeps the newest one. If the command can't log in, run it yourself in your MySQL client.",
-                   cmd=["mysql", "-uroot", "-e", "PURGE BINARY LOGS BEFORE NOW()"], parts=logs)
+        # MySQL tracks its live logs in binlog.index. Files it no longer lists are orphans it will never clean up.
+        try:
+            indexed = {os.path.basename(l.strip()) for l in open(os.path.join(datadir, "binlog.index")) if l.strip()}
+        except OSError:
+            indexed = None
+        logs.sort(key=lambda x: x["label"])
+        running = run(["pgrep", "-x", "mysqld"], timeout=5)[0] == 0
+        if indexed is not None:
+            orphans = [l for l in logs if l["label"] not in indexed]
+            live = [l for l in logs if l["label"] in indexed]
+        else:
+            orphans, live = [], logs
+        if orphans:
+            it.add("databases", "MySQL: %d old binary logs" % len(orphans), sum(l["size"] for l in orphans), datadir,
+                   "delete_parts", 0, "db-logs",
+                   "Old change logs that MySQL has already dropped from its own list (binlog.index) but left on disk. "
+                   "MySQL never reads them again. Your databases and tables are separate files and are not touched.",
+                   parts=orphans)
+        if live and sum(l["size"] for l in live) > 100 << 20:
+            can = running and which("mysql")
+            it.add("databases", "MySQL: %d current binary logs" % len(live), sum(l["size"] for l in live), datadir,
+                   "command" if can else None, 1 if can else None, "db-logs",
+                   "Change logs MySQL still tracks. They are only needed for replication or point-in-time recovery. "
+                   + ("Purging asks MySQL to drop all but the newest. If it can't log in as root, run it in your MySQL client."
+                      if can else "MySQL isn't running, so Clearwave leaves these alone. Start MySQL to purge them.")
+                   + " To stop them building up, add disable-log-bin under [mysqld] in my.cnf.",
+                   cmd=["mysql", "-uroot", "-e", "PURGE BINARY LOGS BEFORE NOW()"], parts=live,
+                   tag=None if can else "view only")
         for n in names:
             p = os.path.join(datadir, n)
             if not os.path.isdir(p) or n.startswith("#") or n in ("mysql", "sys", "performance_schema"):
@@ -775,11 +797,13 @@ def d_containers(it):
             continue
         pre = ["docker", "--context", ctx]
         label = "" if len(contexts) == 1 else " (%s)" % ctx
-        cache = [b for b in d.get("BuildCache") or [] if b.get("InUse") != "true"]
+        # Layers shared with an image stay on disk after a prune, so don't count them.
+        cache = [b for b in d.get("BuildCache") or [] if b.get("InUse") != "true" and b.get("Shared") != "true"]
         csize = sum(docker_size(b.get("Size")) for b in cache)
         if csize:
             it.add("containers", "Build cache%s: %d unused layers" % (label, len(cache)), csize, None, "command", 0,
-                   "docker-cache", "Layers cached from past builds. Builds are slower the first time after.",
+                   "docker-cache", "Layers cached from past builds. Running containers, images and volumes are not touched. "
+                   "Builds are slower the first time after.",
                    cmd=pre + ["builder", "prune", "-af"])
         for im in d.get("Images") or []:
             name = "%s:%s" % (im.get("Repository") or "<none>", im.get("Tag") or "<none>")
