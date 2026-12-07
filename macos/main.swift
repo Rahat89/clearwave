@@ -36,11 +36,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         guard let script = Bundle.main.path(forResource: "server", ofType: "py") else {
             return fail("The app bundle is missing its scanner.")
         }
+        guard let python = findPython() else {
+            return fail("Clearwave needs Python 3, which comes with Apple's developer tools.<br><br>Open Terminal, run <code>xcode-select --install</code>, then reopen Clearwave.")
+        }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        p.executableURL = URL(fileURLWithPath: python)
         p.arguments = ["-B", script]
         var env = ProcessInfo.processInfo.environment
         env["CLEARWAVE_CHILD"] = "1"
+        env["CLEARWAVE_VERSION"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         p.environment = env
         let out = Pipe()
         p.standardOutput = out
@@ -62,8 +66,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         do { try p.run(); server = p } catch { fail("Couldn't start the scanner: \(error.localizedDescription)") }
     }
 
+    /// /usr/bin/python3 is only a real Python once the Xcode command line tools are installed;
+    /// before that it is a stub that pops up an install dialog. Fall back to other common installs.
+    func findPython() -> String? {
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if fm.fileExists(atPath: "/Library/Developer/CommandLineTools/usr/bin/python3")
+            || fm.fileExists(atPath: "/Applications/Xcode.app/Contents/Developer/usr/bin/python3") {
+            candidates.append("/usr/bin/python3")
+        }
+        candidates += ["/opt/homebrew/bin/python3", "/usr/local/bin/python3",
+                       "/Library/Frameworks/Python.framework/Versions/Current/bin/python3"]
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
     func fail(_ message: String) {
-        let html = "<body style='background:#0D1117;color:#E6EDF3;font:14px -apple-system;display:flex;align-items:center;justify-content:center;height:100vh'>\(message)</body>"
+        let html = "<body style='background:#0D1117;color:#E6EDF3;font:14px/1.6 -apple-system;display:flex;align-items:center;justify-content:center;text-align:center;height:100vh;margin:0 60px'><div>\(message)</div></body>"
         web.loadHTMLString(html, baseURL: nil)
     }
 

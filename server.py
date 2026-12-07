@@ -1409,6 +1409,8 @@ def remove_tree(p):
             pass
     if os.path.islink(p) or os.path.isfile(p):
         os.remove(p)
+    elif sys.version_info >= (3, 12):   # onerror was replaced by onexc
+        shutil.rmtree(p, onexc=onerror)
     else:
         shutil.rmtree(p, onerror=onerror)
 
@@ -1575,6 +1577,7 @@ class Handler(BaseHTTPRequestHandler):
                 out = {k: S[k] for k in ("scanning", "cleaning", "phase", "path", "pct", "bytes", "chips", "rev",
                                          "scanned_at", "disk", "error", "clean", "fda", "scan_secs")}
                 out["skip_setup"] = bool(prefs().get("skip_setup"))
+                out["version"] = os.environ.get("CLEARWAVE_VERSION", "")
                 if have != S["rev"]:
                     out["items"] = list(S["items"].values())
             if "items" in out:

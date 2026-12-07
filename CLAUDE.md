@@ -10,7 +10,9 @@ system caches) and recommends what is safe to remove.
   `/usr/bin/python3` that ships with the Xcode command line tools, so no `match`, no `X | None`).
 - `web/index.html`: the whole UI in one file, plain JavaScript, no build step.
 - `macos/main.swift`: the native window. It starts `server.py` as a child process and loads the UI.
-- `build.sh`: compiles the Swift shell, assembles `build/Clearwave.app` and installs it to `~/Applications`.
+- `build.sh`: compiles the Swift shell (universal binary), assembles `build/Clearwave.app` and installs it to `/Applications`.
+- `release.sh`: builds, zips and publishes a GitHub release. `VERSION` holds the version number.
+- `install.sh`: what users run to install or update from the latest release. No build tools needed.
 - `assets/AppIcon.icns`, `web/logo.svg`: the icon and logo.
 
 ## Commands
@@ -66,6 +68,12 @@ These exist because a wrong finding deletes someone's work. Keep them when addin
 
 Notes and bundle descriptions are read by people deciding whether to delete something. State what the
 thing is, what removing it does, and how to get it back, in plain words.
+
+## Releasing
+
+Bump `VERSION`, commit, then `./release.sh "notes"`. The asset must stay named `Clearwave.zip`:
+`install.sh` downloads it by that name. Users have no build tools, so anything the app needs at run
+time must be in the bundle or already on a stock Mac with the command line tools.
 
 ## macOS permissions
 

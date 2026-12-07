@@ -8,22 +8,33 @@ Nothing is removed until you select it and confirm.
 
 ## Install
 
-You need a Mac (macOS 12 or later) with the Xcode command line tools. If you don't have them:
+You don't need to build anything. In Terminal:
 
 ```sh
-xcode-select --install
+curl -fsSL https://raw.githubusercontent.com/Rahat89/clearwave/main/install.sh | bash
 ```
 
-Then clone and build:
+That downloads the latest release, puts `Clearwave.app` in your Applications folder and opens it.
+**Run the same command again to update.**
+
+While the repository is private, the command above can't reach it. Use the GitHub CLI instead, signed in
+with an account that has access:
 
 ```sh
-git clone git@github.com:Rahat89/clearwave.git
-cd clearwave
-./build.sh
+gh api repos/Rahat89/clearwave/contents/install.sh -H "Accept: application/vnd.github.raw" | bash
 ```
 
-`build.sh` compiles the app and installs it to `~/Applications/Clearwave.app`. Open it from there or
-from Spotlight. There is nothing else to install: no npm, no pip, no Homebrew packages.
+Requirements: macOS 12 or later, Apple Silicon or Intel. Clearwave uses the Python 3 that comes with
+Apple's developer tools; if it's missing, the app tells you to run `xcode-select --install`.
+
+### If you download the zip by hand
+
+Clearwave isn't signed with an Apple developer certificate, so macOS blocks a copy downloaded in a
+browser ("Apple could not verify..."). Either use the install command above, or after unzipping run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Clearwave.app
+```
 
 ## First run
 
@@ -35,8 +46,8 @@ about folders one at a time and some folders read as empty.
    isn't listed).
 3. Click **Reopen now**.
 
-You have to repeat this after every rebuild, because the app is signed locally and macOS treats each
-build as a new app.
+You have to repeat this after every update, because the app isn't signed with a stable certificate
+and macOS treats each version as a new app.
 
 ## Using it
 
@@ -91,9 +102,15 @@ The scanner uses the Python that ships with the Xcode command line tools, so it 
 
 ## Working on it
 
+Building needs the Xcode command line tools (`xcode-select --install`).
+
 ```sh
+./build.sh                                   # build and install to /Applications
+./build.sh --no-install                      # build only
 CLEARWAVE_PORT=47900 python3 -B server.py    # run the scanner alone, then open http://127.0.0.1:47900
-./build.sh --no-install                      # build without installing
 ```
+
+To publish an update: change the number in `VERSION`, commit, and run `./release.sh "what changed"`.
+It builds the app and attaches `Clearwave.zip` to a new GitHub release, which `install.sh` picks up.
 
 `CLAUDE.md` describes how a scan works and the rules every finding has to follow.
