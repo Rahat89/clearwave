@@ -8,7 +8,7 @@ Nothing is removed until you select it and confirm.
 
 ## Install
 
-You don't need to build anything. In Terminal:
+In Terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Rahat89/clearwave/main/install.sh | bash
@@ -16,13 +16,6 @@ curl -fsSL https://raw.githubusercontent.com/Rahat89/clearwave/main/install.sh |
 
 That downloads the latest release, puts `Clearwave.app` in your Applications folder and opens it.
 **Run the same command again to update.**
-
-While the repository is private, the command above can't reach it. Use the GitHub CLI instead, signed in
-with an account that has access:
-
-```sh
-gh api repos/Rahat89/clearwave/contents/install.sh -H "Accept: application/vnd.github.raw" | bash
-```
 
 Requirements: macOS 12 or later, Apple Silicon or Intel. Clearwave uses the Python 3 that comes with
 Apple's developer tools; if it's missing, the app tells you to run `xcode-select --install`.

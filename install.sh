@@ -7,13 +7,8 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 echo "Downloading the latest Clearwave..."
-if curl -fsSL "https://github.com/$REPO/releases/latest/download/Clearwave.zip" -o "$TMP/Clearwave.zip" 2>/dev/null; then
-  :
-elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  gh release download -R "$REPO" -p Clearwave.zip -D "$TMP" --clobber
-else
-  echo "Couldn't download. The repository is private: install the GitHub CLI (brew install gh),"
-  echo "run 'gh auth login' with an account that has access, then run this again."
+if ! curl -fsSL "https://github.com/$REPO/releases/latest/download/Clearwave.zip" -o "$TMP/Clearwave.zip"; then
+  echo "Couldn't download Clearwave. Check your internet connection and try again."
   exit 1
 fi
 
