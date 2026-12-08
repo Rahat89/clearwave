@@ -110,3 +110,4 @@ release, which `install.sh` picks up. Only the release machine has the certifica
 (`signing-setup.sh` creates it, once).
 
 `CLAUDE.md` describes how a scan works and the rules every finding has to follow.
+`ROADMAP.md` lists what is planned.
