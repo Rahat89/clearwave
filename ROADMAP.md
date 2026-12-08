@@ -5,7 +5,7 @@ What is planned for Clearwave, roughly in order. Nothing here is scheduled; item
 ## Before a public launch
 
 - [ ] **Pick a final name.** "Clearwave" collides with clearwave.app (an audio tool) and doesn't say what the app does. Renaming after launch breaks links and resets everyone's Full Disk Access, so this comes first.
-- [ ] **Add a license.** Undecided: MIT (fully open) or a license that keeps commercial rights, depending on whether a paid version follows.
+- [ ] **Add a license.** Not chosen yet.
 - [ ] **Mark it as a beta** in the README. It has run on only a few Macs and it deletes files.
 - [ ] **Add screenshots and a short demo clip** to the README.
 - [ ] **Confirm the oversized temp-files fix (0.3.3)** on the Mac that reported 395 GB on a 245 GB disk.
@@ -29,16 +29,12 @@ The Mac App Store is not planned: its sandbox rules block the Full Disk Access t
 
 ## Features under consideration
 
-These are also the candidates for a paid version. The idea is to keep scanning and basic cleaning free and charge for automation.
-
 - [ ] Scheduled scans with a "you can free X GB" notification
 - [ ] Auto-clean rules, such as "remove `node_modules` in projects idle for 60 days"
 - [ ] Menu bar monitor with low-disk warnings
 - [ ] Disk growth over time: what grew this week
 - [ ] Command line version for scripts and CI machines
-- [ ] Team licenses and shared rules
-
-Undecided: price (rivals range from free to about $49 once), which features are paid, and whether the repo stays public.
+- [ ] Shared rules for teams
 
 ## Other platforms
 
