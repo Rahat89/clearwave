@@ -357,17 +357,34 @@ function squarify(nodes, x, y, w, h) {
 }
 const reclaimUnder = (p) => p ? recItems().filter((i) => !i.inside && i.path && (i.path === p || i.path.startsWith(p + "/"))).reduce((a, i) => a + i.size, 0) : 0;
 
-async function loadExplore(path) { ex = { path, data: await api("/api/explore?path=" + encodeURIComponent(path)), pick: null }; if (view === "explore") renderExplore(); }
+async function loadExplore(path) {
+  const mine = ex = { path, data: null, pick: null };
+  const data = await api("/api/explore?path=" + encodeURIComponent(path));
+  if (ex !== mine) return;
+  ex.data = data; ex.path = data.path || path; if (view === "explore") renderExplore();
+}
+// Sizes change as files do: fetch the open folder again and redraw it only if something moved.
+async function refreshExplore() {
+  const mine = ex; if (!mine.data) return;
+  const data = await api("/api/explore?path=" + encodeURIComponent(mine.path));
+  if (ex !== mine || view !== "explore") return;
+  const old = mine.data, was = mine.pick != null ? old.children[mine.pick] : null;
+  if (JSON.stringify(data) === JSON.stringify(old)) return;
+  mine.data = data; mine.path = data.path || mine.path;
+  const at = was ? data.children.findIndex((c) => c.kind === was.kind && c.path === was.path) : -1;
+  mine.pick = at < 0 ? null : at;
+  renderExplore();
+}
 function renderExplore() {
   if (!ex.data) { $("#view").innerHTML = `<div class="center muted">Loading…</div>`; loadExplore(ex.path); return; }
   const d = ex.data;
   const parts = d.path === "/" ? [] : d.path.split("/").filter(Boolean);
   let acc = ""; const crumbs = [`<button data-ex="/">Macintosh HD</button>`].concat(parts.map((p) => { acc += "/" + p; return `<button data-ex="${esc(acc)}">${esc(p)}</button>`; })).join(" › ");
   const pick = ex.pick != null ? d.children[ex.pick] : null;
-  const rc = pick ? reclaimUnder(pick.kind === "dir" ? pick.path : null) : reclaimUnder(d.path === "/" ? null : d.path);
   const target = pick || d;
+  const rc = Math.min(target.size, pick ? reclaimUnder(pick.kind === "dir" ? pick.path : null) : reclaimUnder(d.path === "/" ? null : d.path));
   $("#view").innerHTML = `<div style="flex:1;min-width:0;display:flex;flex-direction:column;padding:24px 26px 20px">
-      <h1>Where ${fmt(d.size)} went</h1><div class="crumbs">${crumbs}</div><div class="map" id="map"></div></div>
+      <h1>Where ${fmt(d.size)} went</h1><div class="crumbs">${crumbs}${d.updating ? ` <span class="muted pulse">· updating sizes</span>` : ""}</div><div class="map" id="map"></div></div>
     <aside><div class="muted" style="font-size:12.5px">${pick ? "Selected" : "This folder"}</div>
       <div style="font-size:20px;word-break:break-all">${esc(target.name)}</div><div class="big num">${fmt(target.size)}</div>
       ${rc ? `<div style="color:var(--mint)">${fmt(rc)} of this is in Recommended</div>` : ""}
@@ -506,7 +523,7 @@ async function poll(force) {
   clearTimeout(timer);
   try {
     const s = await api("/api/state?rev=" + rev);
-    const wasBusy = st && (st.scanning || st.cleaning);
+    const wasBusy = st && (st.scanning || st.cleaning), wasFree = st && st.disk.free;
     st = s;
     let changed = force || false;
     if (s.items) {
@@ -526,8 +543,9 @@ async function poll(force) {
     if (changed) render(true);
     else if (view === "scan") tickScan();
     else if (view === "cleaning") tickCleaning();
-    else if (wasBusy !== (s.scanning || s.cleaning)) renderNav();
-    timer = setTimeout(poll, s.scanning || s.cleaning ? 300 : view === "setup" ? 1200 : 3000);
+    else if (wasBusy !== (s.scanning || s.cleaning) || fmt(wasFree) !== fmt(s.disk.free)) renderNav();
+    if (view === "explore" && !changed) await refreshExplore();
+    timer = setTimeout(poll, s.scanning || s.cleaning ? 300 : view === "setup" ? 1200 : view === "explore" ? 1500 : 3000);
   } catch (err) { timer = setTimeout(poll, 2000); }
 }
 poll(true);

@@ -1331,6 +1331,8 @@ def do_scan():
         except (OSError, ValueError):
             expected = disk_info()["used"] * 0.8
         store = pnpm_store()
+        stop_events()
+        event_id = current_event_id()       # changes made while scanning are picked up afterwards
         with ThreadPoolExecutor(2) as side:
             big = side.submit(find_big_files)
             roots, sizes, git_dirs, artifacts = walk_disk(store, expected)
@@ -1341,10 +1343,14 @@ def do_scan():
                 for k in list(sizes):
                     if k == tr or k.startswith(tr + "/"):
                         sizes[k] = min(sizes[k], fixed[k]) if k in fixed else sizes[k]
-            SIZES.clear()
-            SIZES.update(sizes)
-            ROOTS = roots
-            build_children()
+            with lock:
+                LIVE["gen"] += 1
+                SIZES.clear()
+                SIZES.update(sizes)
+                ROOTS = roots
+                build_children()
+                DIRTY.clear()
+                RETRY.clear()
             set_scan(phase="Looking at what was found", pct=0.9)
             wt_ids = {}
 
@@ -1391,12 +1397,15 @@ def do_scan():
             S["scanned_at"] = NOW()
             S["disk"] = disk_info()
             S["scan_secs"] = round(NOW() - t0, 1)
+        LIVE["event_id"] = event_id
         save_scan()
+        start_events(event_id)
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()
         with lock:
             S["error"] = repr(e)
+        start_events(LIVE["event_id"])      # keep following the sizes from the last good scan
     finally:
         with lock:
             S.update(scanning=False, phase="", pct=1.0)
@@ -1413,7 +1422,8 @@ def save_scan():
         os.makedirs(DATA_DIR, exist_ok=True)
         with lock:
             data = {"version": os.environ.get("CLEARWAVE_VERSION", ""), "fda": S["fda"], "scanned_at": S["scanned_at"],
-                    "scan_secs": S["scan_secs"], "items": S["items"], "sizes": SIZES, "roots": ROOTS}
+                    "scan_secs": S["scan_secs"], "items": S["items"], "sizes": SIZES, "roots": ROOTS,
+                    "event_id": LIVE["event_id"]}
             blob = json.dumps(data).encode()
         tmp = CACHE + ".tmp"
         with gzip.open(tmp, "wb", compresslevel=3) as f:
@@ -1433,6 +1443,7 @@ def load_scan():
         if (data["version"] != os.environ.get("CLEARWAVE_VERSION", "") or data["fda"] != S["fda"]
                 or NOW() - data["scanned_at"] > CACHE_MAX_AGE):
             return False
+        LIVE["event_id"] = data["event_id"]
         SIZES.clear()
         SIZES.update(data["sizes"])
         ROOTS = data["roots"]
@@ -1442,6 +1453,7 @@ def load_scan():
             S["scanned_at"] = data["scanned_at"]
             S["scan_secs"] = data["scan_secs"]
             S["rev"] += 1
+        start_events(LIVE["event_id"])      # catches up on what changed while the app was closed
         return True
     except Exception:  # noqa: BLE001  (no saved scan, or one from an older format)
         return False
@@ -1456,9 +1468,262 @@ def start_scan():
     return True
 
 
+# ---------------------------------------------------------------- live sizes
+# After a scan, macOS file events say which folders changed. While Explore is open, only the changed
+# folders inside the one being viewed are measured again, so sizes stay right without a new scan.
+
+DIRTY = set()        # scanned folders whose size may be out of date
+VIEW = {"path": None, "at": 0}
+LIVE = {"gen": 0, "event_id": None, "stream": None, "busy": None}
+RETRY = {}           # folder -> (seconds the last measurement took, earliest time to measure it again)
+_cs = None
+
+
+def _coreservices():
+    global _cs
+    if _cs is None:
+        c = ctypes.CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+        vp = ctypes.c_void_p
+        c.dispatch_queue_create.restype, c.dispatch_queue_create.argtypes = vp, [ctypes.c_char_p, vp]
+        c.CFStringCreateWithCString.restype = vp
+        c.CFStringCreateWithCString.argtypes = [vp, ctypes.c_char_p, ctypes.c_uint32]
+        c.CFArrayCreate.restype, c.CFArrayCreate.argtypes = vp, [vp, ctypes.POINTER(vp), ctypes.c_long, vp]
+        c.CFRelease.argtypes = [vp]
+        c.FSEventsGetCurrentEventId.restype = ctypes.c_uint64
+        c.FSEventStreamCreate.restype = vp
+        c.FSEventStreamCreate.argtypes = [vp, _EVENT_CB, vp, vp, ctypes.c_uint64, ctypes.c_double, ctypes.c_uint32]
+        c.FSEventStreamSetDispatchQueue.argtypes = [vp, vp]
+        c.FSEventStreamStart.restype, c.FSEventStreamStart.argtypes = ctypes.c_ubyte, [vp]
+        for f in (c.FSEventStreamStop, c.FSEventStreamInvalidate, c.FSEventStreamRelease):
+            f.argtypes = [vp]
+        c.queue = c.dispatch_queue_create(b"disk.events", None)
+        _cs = c
+    return _cs
+
+
+_EVENT_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_char_p),
+                             ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint64))
+
+
+def kept_folder(path):
+    """The deepest scanned folder that is `path` or contains it."""
+    while len(path) > 1:
+        if path in SIZES:
+            return path
+        path = os.path.dirname(path)
+    return None
+
+
+@_EVENT_CB
+def _on_events(_stream, _info, n, paths, flags, _ids):
+    try:
+        with lock:
+            for i in range(n):
+                p = os.fsdecode(paths[i]).rstrip("/")
+                k = kept_folder(p)
+                if k:
+                    DIRTY.add(k)
+                if flags[i] & 1:      # events were dropped: anything below may have changed
+                    DIRTY.update(x for x in SIZES if x.startswith(p + "/"))
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("file events: %r\n" % e)
+
+
+def current_event_id():
+    try:
+        return _coreservices().FSEventsGetCurrentEventId()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def stop_events():
+    stream, LIVE["stream"] = LIVE["stream"], None
+    if stream:
+        c = _coreservices()
+        c.FSEventStreamStop(stream)
+        c.FSEventStreamInvalidate(stream)
+        c.FSEventStreamRelease(stream)
+
+
+def start_events(since):
+    """Follow changes in the scanned folders, including those made since the event id `since`."""
+    stop_events()
+    if since is None or not ROOTS:
+        return
+    try:
+        c = _coreservices()
+        strs = [c.CFStringCreateWithCString(None, os.fsencode(r), 0x08000100) for r in ROOTS]
+        arr = c.CFArrayCreate(None, (ctypes.c_void_p * len(strs))(*strs), len(strs),
+                              ctypes.addressof(ctypes.c_byte.in_dll(c, "kCFTypeArrayCallBacks")))
+        stream = c.FSEventStreamCreate(None, _on_events, None, arr, since, 1.0, 2)
+        for ref in strs + [arr]:
+            c.CFRelease(ref)
+        c.FSEventStreamSetDispatchQueue(stream, c.queue)
+        LIVE["stream"] = stream
+        if not c.FSEventStreamStart(stream):
+            stop_events()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("file events unavailable: %r\n" % e)
+
+
+def measure(path):
+    """Size of a folder, counted the way the scan counts it."""
+    tr = os.path.dirname(TEMP) if TEMP else None
+    if tr and path.startswith(tr + "/"):
+        r = real_sizes(path, 0, 400000)
+        if r and path in r:
+            return r[path]
+    total, seen, todo = 0, set(), [path]
+    try:
+        dev = os.lstat(path).st_dev
+    except OSError:
+        return 0
+    while todo:
+        d = todo.pop()
+        # Files pnpm hard-links into node_modules are counted in its store, not here.
+        shared = "/node_modules/" in d + "/"
+        try:
+            with os.scandir(d) as entries:
+                for e in entries:
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if e.is_dir(follow_symlinks=False):
+                        if st.st_dev == dev:
+                            todo.append(e.path)
+                    elif st.st_nlink > 1:
+                        if not shared and st.st_ino not in seen:
+                            seen.add(st.st_ino)
+                            total += st.st_blocks * 512
+                    else:
+                        total += st.st_blocks * 512
+        except OSError:
+            continue
+    return total
+
+
+def mark_parent(path):
+    """Call with the lock held."""
+    k = kept_folder(os.path.dirname(path))
+    if k:
+        DIRTY.add(k)
+
+
+def refresh_folder(path):
+    """Bring one scanned folder up to date. Subfolders the scan kept have their own events, so their
+    known sizes are reused; everything else in the folder is measured."""
+    gen = LIVE["gen"]
+    if not os.path.isdir(path) or os.path.islink(path):
+        if os.path.lexists(os.path.dirname(path)) or path not in ROOTS:
+            with lock:
+                if gen != LIVE["gen"]:
+                    return
+                for k in [k for k in SIZES if k == path or k.startswith(path + "/")]:
+                    del SIZES[k]
+                    CHILDREN.pop(k, None)
+                    RETRY.pop(k, None)
+                    DIRTY.discard(k)
+                kids = CHILDREN.get(os.path.dirname(path))
+                if kids and path in kids:
+                    kids.remove(path)
+                mark_parent(path)
+        return
+    own, seen, known, new = 0, set(), [], {}
+    shared = "/node_modules/" in path + "/"
+    try:
+        dev = os.lstat(path).st_dev
+        with os.scandir(path) as entries:
+            for e in entries:
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    if st.st_dev != dev:
+                        continue
+                    if e.path in SIZES:
+                        known.append(e.path)
+                    else:
+                        new[e.path] = measure(e.path)
+                elif st.st_nlink < 2 or (not shared and st.st_ino not in seen):
+                    seen.add(st.st_ino)
+                    own += st.st_blocks * 512
+    except OSError:
+        return      # not readable: keep what the scan found
+    root = next((r for r in ROOTS if path == r or path.startswith(r + "/")), path)
+    with lock:
+        if gen != LIVE["gen"] or path not in SIZES:
+            return
+        kids = CHILDREN.get(path)
+        # List new subfolders one by one where the others already are.
+        if (path.count("/") - root.count("/") < KEEP_DEPTH and not shared) or (
+                kids is not None and (not kids or any(os.path.basename(k) not in KEEP_NAMES for k in kids))):
+            kids = CHILDREN.setdefault(path, [])
+            for k, v in new.items():
+                SIZES[k] = v
+                if k not in kids:
+                    kids.append(k)
+        for k in list(kids or []):
+            if k not in new and k not in known:
+                DIRTY.add(k)            # gone since the scan: removed on its own turn
+        total = own + sum(new.values()) + sum(SIZES.get(k, 0) for k in known)
+        delta = total - SIZES[path]
+        SIZES[path] = total
+        p = path
+        while delta and p != root:
+            p = os.path.dirname(p)
+            if p not in SIZES:
+                mark_parent(p)          # folders in between were not kept, so measure from above
+                break
+            SIZES[p] = max(0, SIZES[p] + delta)
+
+
+def due_folders():
+    """Changed folders inside the one on screen, quickest to measure first. Call with the lock held."""
+    path, now = VIEW["path"], NOW()
+    if not path or now - VIEW["at"] > 10 or S["scanning"]:
+        return []
+    due = [k for k in DIRTY if (path == "/" or k == path or k.startswith(path + "/")) and RETRY.get(k, (0, 0))[1] <= now]
+    return sorted(due, key=lambda k: (RETRY.get(k, (0, 0))[0], -k.count("/")))
+
+
+def live_loop():
+    while True:
+        with lock:
+            due = due_folders()
+            path = LIVE["busy"] = due[0] if due else None
+            if path:
+                DIRTY.discard(path)
+        if not path:
+            time.sleep(0.5)
+            continue
+        t0 = NOW()
+        try:
+            refresh_folder(path)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("could not refresh %s: %r\n" % (path, e))
+        # A folder that changes all the time must not keep the disk busy: rest in proportion to its cost.
+        took = NOW() - t0
+        with lock:
+            RETRY[path] = (took, NOW() + min(20 * took, 120))
+
+
 # ---------------------------------------------------------------- explore
 
 def explore(path):
+    # A folder deleted since the scan: show the closest one that still exists.
+    while path != "/" and path not in ROOTS and not os.path.isdir(path):
+        path = os.path.dirname(path) or "/"
+    with lock:
+        VIEW.update(path=path, at=NOW())
+    out = explore_folder(path)
+    with lock:
+        out["updating"] = bool(LIVE["busy"] or due_folders())
+    return out
+
+
+def explore_folder(path):
     if path == "/":
         d = disk_info()
         known = 0
@@ -1485,12 +1750,14 @@ def explore(path):
                 kb, p = line.split("\t", 1)
             except ValueError:
                 continue
-            SIZES.setdefault(p, int(kb) * 1024)
+            with lock:
+                SIZES.setdefault(p, int(kb) * 1024)
             if p != path:
                 kids.append(p)
-        CHILDREN[path] = kids
+        with lock:
+            CHILDREN[path] = kids
     total = SIZES.get(path, 0)
-    children = [{"name": os.path.basename(k), "path": k, "size": SIZES.get(k, 0), "kind": "dir"} for k in kids]
+    children = [{"name": os.path.basename(k), "path": k, "size": SIZES.get(k, 0), "kind": "dir"} for k in list(kids)]
     children = [c for c in children if c["size"] > 0]
     files = total - sum(c["size"] for c in children)
     if files > total * 0.005:
@@ -1723,7 +1990,10 @@ class Handler(BaseHTTPRequestHandler):
             have = int((q.get("rev") or ["-1"])[0])
             if not S["fda"] and not S["scanning"]:
                 S["fda"] = has_full_disk_access()
+            disk = disk_info()
             with lock:
+                if not S["scanning"] and not S["cleaning"]:
+                    S["disk"] = disk
                 out = {k: S[k] for k in ("scanning", "cleaning", "phase", "path", "pct", "bytes", "chips", "rev",
                                          "scanned_at", "disk", "error", "clean", "fda", "scan_secs")}
                 out["skip_setup"] = bool(prefs().get("skip_setup"))
@@ -1813,6 +2083,7 @@ def main():
         sys.exit("Clearwave is a Mac app: open Clearwave from your Applications folder.")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=parent_watch, daemon=True).start()
+    threading.Thread(target=live_loop, daemon=True).start()
     print("CLEARWAVE %d" % server.server_address[1], flush=True)
     # Without Full Disk Access macOS would ask about folders one by one, so wait for the one-time setup.
     # A recent scan is shown as it was; "Scan again" refreshes it.

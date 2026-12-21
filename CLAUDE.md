@@ -45,6 +45,10 @@ Detectors that read sizes work without a full scan (`sz()` falls back to `du`), 
 3. The UI polls `/api/state` and renders from the item list.
 4. The result is saved to `last-scan.json.gz` in the app's data folder. Reopening the app within 24
    hours shows that scan instead of running a new one (same version and disk access only).
+5. Explore stays live after that. macOS file events mark changed folders as `DIRTY`, and `live_loop`
+   measures only the ones inside the folder on screen (`refresh_folder`), then corrects the parents.
+   The event id is saved with the scan, so changes made while the app was closed are caught up too.
+   Items on the other screens still show their sizes from the scan.
 
 ## Rules for findings
 
